@@ -21,13 +21,12 @@
 #define PT_DENY_ATTACH 31
 #endif
 
-// Fix 3: Declare ptrace with C linkage outside %ctor
+// Fix ptrace C++ mangling
 extern "C" int ptrace(int request, pid_t pid, caddr_t addr, int data);
 
 // ============================================================================
 // 1. CONFIG & MEMORY OFFSETS
 // ============================================================================
-// Fix 1: Change const to static mutable (or non-const) to avoid constant-logical-operand warning
 static uintptr_t OFF_LocalPlayer  = 0x0;
 static uintptr_t OFF_EntityList   = 0x0;
 static uintptr_t OFF_ViewMatrix   = 0x0;
@@ -375,7 +374,6 @@ static NSString *ffCustomImagePath(void) {
             }
         }
 
-        // Fix 1 applied here: check != 0 instead of logical &&
         if (OFF_BoneHead != 0 && OFF_BoneUpperTorso != 0 && OFF_BoneLowerTorso != 0 && OFF_BoneLeftFoot != 0 && OFF_BoneRightFoot != 0) {
             Vector3_t bh={0}, bu={0}, bl={0}, blf={0}, brf={0};
             BOOL ok = ReadMemory(entPtr + OFF_BoneHead, &bh, sizeof(bh)) &&
@@ -653,13 +651,9 @@ static void ApplyWaveToTitle(CATextLayer *textLayer, CAGradientLayer *grad, NSSt
 }
 
 - (void)openPicker {
-    // Fix 2: Replace deprecated keyWindow
     UIViewController *root = nil;
     for (UIWindow *w in [UIApplication sharedApplication].windows) {
-        if (w.isKeyWindow && w.rootViewController) {
-            root = w.rootViewController;
-            break;
-        }
+        if (w.isKeyWindow && w.rootViewController) { root = w.rootViewController; break; }
     }
     if (!root) root = [UIApplication sharedApplication].windows.firstObject.rootViewController;
     if (!root) return;
@@ -747,7 +741,6 @@ static char *hooked_getenv(const char *n) {
     return orig_getenv ? orig_getenv(n) : NULL;
 }
 
-// Fix 3: Use the extern "C" ptrace declared at top
 static int hooked_ptrace(int req, pid_t pid, caddr_t addr, int data) {
     (void)pid; (void)addr; (void)data;
     if (gShieldDebug && req == PT_DENY_ATTACH) return 0;
@@ -764,6 +757,33 @@ static int hooked_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, 
         }
     }
     return ret;
+}
+
+// Use IsHiddenImage
+static uint32_t (*orig__dyld_image_count)(void);
+static uint32_t hooked__dyld_image_count(void) {
+    if (!gShieldHideDylib || !orig__dyld_image_count || !orig__dyld_get_image_name) return orig__dyld_image_count();
+    uint32_t total = orig__dyld_image_count();
+    uint32_t visible = 0;
+    for (uint32_t i = 0; i < total; i++) {
+        if (!IsHiddenImage(orig__dyld_get_image_name(i))) visible++;
+    }
+    return visible;
+}
+
+static const char *(*orig__dyld_get_image_name)(uint32_t);
+static const char *hooked__dyld_get_image_name(uint32_t idx) {
+    if (!gShieldHideDylib || !orig__dyld_image_count || !orig__dyld_get_image_name) return orig__dyld_get_image_name(idx);
+    uint32_t total = orig__dyld_image_count();
+    uint32_t visible = 0;
+    for (uint32_t i = 0; i < total; i++) {
+        const char *name = orig__dyld_get_image_name(i);
+        if (!IsHiddenImage(name)) {
+            if (visible == idx) return name;
+            visible++;
+        }
+    }
+    return "/usr/lib/system/libdyld.dylib";
 }
 
 %hook NSFileManager
@@ -821,10 +841,18 @@ static int hooked_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, 
 %end
 
 %ctor {
+    // Use ResetGuestAccount
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"reset_guest"]) {
+        [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"reset_guest"];
+        ResetGuestAccount();
+    }
+    
     MSHookFunction((void *)fopen, (void *)hooked_fopen, (void **)&orig_fopen);
     MSHookFunction((void *)stat, (void *)hooked_stat, (void **)&orig_stat);
     MSHookFunction((void *)access, (void *)hooked_access, (void **)&orig_access);
     MSHookFunction((void *)getenv, (void *)hooked_getenv, (void **)&orig_getenv);
     MSHookFunction((void *)ptrace, (void *)hooked_ptrace, NULL);
     MSHookFunction((void *)sysctl, (void *)hooked_sysctl, (void **)&orig_sysctl);
+    MSHookFunction((void *)_dyld_image_count, (void *)hooked__dyld_image_count, (void **)&orig__dyld_image_count);
+    MSHookFunction((void *)_dyld_get_image_name, (void *)hooked__dyld_get_image_name, (void **)&orig__dyld_get_image_name);
 }
