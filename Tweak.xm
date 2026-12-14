@@ -13,13 +13,23 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-// Forward declarations for dyld
+// Forward declarations
 static const char *(*orig__dyld_get_image_name)(uint32_t image_index);
+extern int ptrace(int request, pid_t pid, caddr_t addr, int data);
 
 static NSString * const kSwiftLicenseKeyName = @"swift_license_key";
 static NSString * const kSwiftExpectedLicense = @"SWIFT-2025-VIP";
 
-extern int ptrace(int request, pid_t pid, caddr_t addr, int data);
+// ESP Offsets (M phải thay bằng offset thật)
+static uint64_t OFF_LocalPlayer = 0x0;
+static uint64_t OFF_EntityList = 0x0;
+static uint64_t OFF_Matrix = 0x0;
+
+// Hàm dummy để tránh lỗi -Wunused-variable
+__attribute__((unused)) static void SwiftSuppressOffsetWarnings(void) {
+    volatile uint64_t dummy = OFF_LocalPlayer + OFF_EntityList + OFF_Matrix;
+    (void)dummy;
+}
 
 static NSString *SwiftRandomUUIDString(void) {
     return [[NSUUID UUID] UUIDString];
@@ -49,43 +59,22 @@ static BOOL SwiftQueryTargetsDeviceID(CFDictionaryRef query) {
     return NO;
 }
 
-#pragma mark - Memory ESP Engine
+#pragma mark - ESP Engine
 
 #define MAX_PLAYERS 50
 static CAShapeLayer *espLayer = nil;
 static UILabel *countLabel = nil;
 static BOOL espEnabled = YES;
 
-// Mock Offsets (M phải thay bằng offset thật của FF bản hiện tại)
-static uint64_t OFF_LocalPlayer = 0x0; 
-static uint64_t OFF_EntityList = 0x0;
-static uint64_t OFF_Matrix = 0x0;
-
-static void DrawESP() {
+static void DrawESP(void) {
     if (!espEnabled || !espLayer) return;
     
-    // Xóa các hình vẽ cũ
-    espLayer.path = nil;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [espLayer.sublayers makeObjectsPerformSelector:@selector(removeFromSuperlayer)];
-        if (countLabel) countLabel.text = @"Players: 0";
-    });
-    
-    // Tạo path mới cho Box và Bone
     UIBezierPath *path = [UIBezierPath bezierPath];
     int playerCount = 0;
     
-    // CODE ĐỌC MEMORY Ở ĐÂY:
-    // (Tạm thời comment lại vì thiếu offset thật)
-    /*
-    uint64_t baseAddr = _dyld_get_image_vmaddr_slide(0);
-    // Đọc matrix, localplayer, entitylist...
-    // Nếu thấy player khác team:
-    // playerCount++;
-    // Tính toán screen coords -> vẽ box, bone.
-    */
+    // TODO: Đọc memory từ OFF_LocalPlayer, OFF_EntityList, OFF_Matrix
+    // Tạm thời vẽ demo box ở giữa màn hình
     
-    // Demo vẽ 1 cái box ở giữa màn hình để test UI
     CGRect screen = [UIScreen mainScreen].bounds;
     [path appendPath:[UIBezierPath bezierPathWithRect:CGRectMake(screen.size.width/2 - 50, 200, 100, 200)]];
     
@@ -154,11 +143,9 @@ static void SwiftAttachWatermark(UIWindow *window) {
 
 #pragma mark - Anti-Report & Fake ID/Rank
 
-// Hook API Report (Ví dụ)
 %hook GarenaReportManager
 - (void)reportPlayer:(NSString *)playerID reason:(int)reason {
     @try {
-        // Chặn đéo cho gửi report
         NSLog(@"[SwiftSoftware] Blocked report against %@", playerID);
         return;
     } @catch (__unused NSException *ex) {}
@@ -174,7 +161,7 @@ static void SwiftAttachWatermark(UIWindow *window) {
 }
 - (int)getRank {
     @try {
-        return 999; // Fake rank Grandmaster
+        return 999;
     } @catch (__unused NSException *ex) { return %orig; }
 }
 %end
