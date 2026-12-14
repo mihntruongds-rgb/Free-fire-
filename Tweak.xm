@@ -15,12 +15,20 @@
 
 // Forward declarations
 static const char *(*orig__dyld_get_image_name)(uint32_t image_index);
-extern int ptrace(int request, pid_t pid, caddr_t addr, int data);
+
+// Fix C++ name mangling for ptrace
+#ifdef __cplusplus
+extern "C" {
+#endif
+int ptrace(int request, pid_t pid, caddr_t addr, int data);
+#ifdef __cplusplus
+}
+#endif
 
 static NSString * const kSwiftLicenseKeyName = @"swift_license_key";
 static NSString * const kSwiftExpectedLicense = @"SWIFT-2025-VIP";
 
-// ESP Offsets (M phải thay bằng offset thật)
+// ESP Offsets (M phải thay bằng offset thật của FF)
 static uint64_t OFF_LocalPlayer = 0x0;
 static uint64_t OFF_EntityList = 0x0;
 static uint64_t OFF_Matrix = 0x0;
