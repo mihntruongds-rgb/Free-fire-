@@ -21,21 +21,25 @@
 #define PT_DENY_ATTACH 31
 #endif
 
-// ============================================================================
-// 1. CONFIG & MEMORY OFFSETS (Replace 0x0 with real offsets)
-// ============================================================================
-static const uintptr_t OFF_LocalPlayer  = 0x0;
-static const uintptr_t OFF_EntityList   = 0x0;
-static const uintptr_t OFF_ViewMatrix   = 0x0;
-static const uintptr_t OFF_PlayerPos    = 0x0;
-static const uintptr_t OFF_PlayerHealth = 0x0;
-static const uintptr_t OFF_PlayerName   = 0x0;
+// Fix 3: Declare ptrace with C linkage outside %ctor
+extern "C" int ptrace(int request, pid_t pid, caddr_t addr, int data);
 
-static const uintptr_t OFF_BoneHead       = 0x0;
-static const uintptr_t OFF_BoneUpperTorso = 0x0;
-static const uintptr_t OFF_BoneLowerTorso = 0x0;
-static const uintptr_t OFF_BoneLeftFoot   = 0x0;
-static const uintptr_t OFF_BoneRightFoot  = 0x0;
+// ============================================================================
+// 1. CONFIG & MEMORY OFFSETS
+// ============================================================================
+// Fix 1: Change const to static mutable (or non-const) to avoid constant-logical-operand warning
+static uintptr_t OFF_LocalPlayer  = 0x0;
+static uintptr_t OFF_EntityList   = 0x0;
+static uintptr_t OFF_ViewMatrix   = 0x0;
+static uintptr_t OFF_PlayerPos    = 0x0;
+static uintptr_t OFF_PlayerHealth = 0x0;
+static uintptr_t OFF_PlayerName   = 0x0;
+
+static uintptr_t OFF_BoneHead       = 0x0;
+static uintptr_t OFF_BoneUpperTorso = 0x0;
+static uintptr_t OFF_BoneLowerTorso = 0x0;
+static uintptr_t OFF_BoneLeftFoot   = 0x0;
+static uintptr_t OFF_BoneRightFoot  = 0x0;
 
 static BOOL gEspEnabled = YES;
 static BOOL gShowBox = YES;
@@ -371,7 +375,8 @@ static NSString *ffCustomImagePath(void) {
             }
         }
 
-        if (OFF_BoneHead && OFF_BoneUpperTorso && OFF_BoneLowerTorso && OFF_BoneLeftFoot && OFF_BoneRightFoot) {
+        // Fix 1 applied here: check != 0 instead of logical &&
+        if (OFF_BoneHead != 0 && OFF_BoneUpperTorso != 0 && OFF_BoneLowerTorso != 0 && OFF_BoneLeftFoot != 0 && OFF_BoneRightFoot != 0) {
             Vector3_t bh={0}, bu={0}, bl={0}, blf={0}, brf={0};
             BOOL ok = ReadMemory(entPtr + OFF_BoneHead, &bh, sizeof(bh)) &&
                       ReadMemory(entPtr + OFF_BoneUpperTorso, &bu, sizeof(bu)) &&
@@ -648,7 +653,15 @@ static void ApplyWaveToTitle(CATextLayer *textLayer, CAGradientLayer *grad, NSSt
 }
 
 - (void)openPicker {
-    UIViewController *root = [UIApplication sharedApplication].keyWindow.rootViewController;
+    // Fix 2: Replace deprecated keyWindow
+    UIViewController *root = nil;
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w.isKeyWindow && w.rootViewController) {
+            root = w.rootViewController;
+            break;
+        }
+    }
+    if (!root) root = [UIApplication sharedApplication].windows.firstObject.rootViewController;
     if (!root) return;
     PHPickerConfiguration *cfg = [[PHPickerConfiguration alloc] init];
     cfg.filter = [PHPickerFilter imagesFilter];
@@ -734,9 +747,11 @@ static char *hooked_getenv(const char *n) {
     return orig_getenv ? orig_getenv(n) : NULL;
 }
 
-extern "C" int hooked_ptrace(int req, pid_t pid, caddr_t addr, int data) {
+// Fix 3: Use the extern "C" ptrace declared at top
+static int hooked_ptrace(int req, pid_t pid, caddr_t addr, int data) {
+    (void)pid; (void)addr; (void)data;
     if (gShieldDebug && req == PT_DENY_ATTACH) return 0;
-    return 0; // Always block attach in this build for safety
+    return 0;
 }
 
 static int (*orig_sysctl)(int *, u_int, void *, size_t *, void *, size_t);
