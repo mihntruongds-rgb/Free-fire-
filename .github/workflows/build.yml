@@ -11,8 +11,8 @@ jobs:
       
       - name: Setup Theos
         run: |
-          git clone --recursive https://github.com/theos/theos.git $HOME/theos
-          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
+          git clone --recursive https://github.com/theos/theos.git ${{ github.workspace }}/theos
+          echo "THEOS=${{ github.workspace }}/theos" >> $GITHUB_ENV
           
       - name: Install Dependencies
         run: |
@@ -22,6 +22,8 @@ jobs:
         run: |
           make clean
           make
+        env:
+          THEOS: ${{ github.workspace }}/theos
           
       - name: Upload Dylib
         uses: actions/upload-artifact@v4
