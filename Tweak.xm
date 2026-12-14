@@ -1,11 +1,10 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <AdSupport/AdSupport.h>
 #import <Security/Security.h>
-#import <CommonCrypto/CommonCryptor.h>
 #import <mach/mach.h>
 #import <mach-o/dyld.h>
-#import <mach-o/getsect.h>
 #import <sys/sysctl.h>
 #import <sys/stat.h>
 #import <objc/message.h>
@@ -14,8 +13,13 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+// Forward declarations for dyld
+static const char *(*orig__dyld_get_image_name)(uint32_t image_index);
+
 static NSString * const kSwiftLicenseKeyName = @"swift_license_key";
 static NSString * const kSwiftExpectedLicense = @"SWIFT-2025-VIP";
+
+extern int ptrace(int request, pid_t pid, caddr_t addr, int data);
 
 static NSString *SwiftRandomUUIDString(void) {
     return [[NSUUID UUID] UUIDString];
@@ -45,7 +49,79 @@ static BOOL SwiftQueryTargetsDeviceID(CFDictionaryRef query) {
     return NO;
 }
 
-#pragma mark - Watermark
+#pragma mark - Memory ESP Engine
+
+#define MAX_PLAYERS 50
+static CAShapeLayer *espLayer = nil;
+static UILabel *countLabel = nil;
+static BOOL espEnabled = YES;
+
+// Mock Offsets (M phải thay bằng offset thật của FF bản hiện tại)
+static uint64_t OFF_LocalPlayer = 0x0; 
+static uint64_t OFF_EntityList = 0x0;
+static uint64_t OFF_Matrix = 0x0;
+
+static void DrawESP() {
+    if (!espEnabled || !espLayer) return;
+    
+    // Xóa các hình vẽ cũ
+    espLayer.path = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [espLayer.sublayers makeObjectsPerformSelector:@selector(removeFromSuperlayer)];
+        if (countLabel) countLabel.text = @"Players: 0";
+    });
+    
+    // Tạo path mới cho Box và Bone
+    UIBezierPath *path = [UIBezierPath bezierPath];
+    int playerCount = 0;
+    
+    // CODE ĐỌC MEMORY Ở ĐÂY:
+    // (Tạm thời comment lại vì thiếu offset thật)
+    /*
+    uint64_t baseAddr = _dyld_get_image_vmaddr_slide(0);
+    // Đọc matrix, localplayer, entitylist...
+    // Nếu thấy player khác team:
+    // playerCount++;
+    // Tính toán screen coords -> vẽ box, bone.
+    */
+    
+    // Demo vẽ 1 cái box ở giữa màn hình để test UI
+    CGRect screen = [UIScreen mainScreen].bounds;
+    [path appendPath:[UIBezierPath bezierPathWithRect:CGRectMake(screen.size.width/2 - 50, 200, 100, 200)]];
+    
+    dispatch_async(dispatch_get_main_queue(), ^{
+        espLayer.path = path.CGPath;
+        espLayer.strokeColor = [UIColor greenColor].CGColor;
+        espLayer.fillColor = [UIColor clearColor].CGColor;
+        espLayer.lineWidth = 2.0;
+        if (countLabel) countLabel.text = [NSString stringWithFormat:@"Players: %d", playerCount];
+    });
+}
+
+static void SetupESP(UIWindow *window) {
+    if (!window || espLayer) return;
+    espLayer = [CAShapeLayer layer];
+    espLayer.frame = window.bounds;
+    [window.layer addSublayer:espLayer];
+    
+    countLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 80, 200, 26)];
+    countLabel.text = @"Players: 0";
+    countLabel.textColor = [UIColor greenColor];
+    countLabel.font = [UIFont boldSystemFontOfSize:14.0];
+    [window addSubview:countLabel];
+    
+    CADisplayLink *displayLink = [CADisplayLink displayLinkWithTarget:[UIApplication sharedApplication] selector:@selector(espTick)];
+    [displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
+
+@interface UIApplication (ESP)
+- (void)espTick;
+@end
+@implementation UIApplication (ESP)
+- (void)espTick { DrawESP(); }
+@end
+
+#pragma mark - Watermark UI
 
 static void SwiftAttachWatermark(UIWindow *window) {
     if (!window) return;
@@ -53,7 +129,7 @@ static void SwiftAttachWatermark(UIWindow *window) {
     if ([window viewWithTag:kTag] != nil) return;
 
     BOOL licensed = [[[NSUserDefaults standardUserDefaults] stringForKey:kSwiftLicenseKeyName] isEqualToString:kSwiftExpectedLicense];
-    UILabel *badge = [[UILabel alloc] initWithFrame:CGRectMake(16, 48, 220, 26)];
+    UILabel *badge = [[UILabel alloc] initWithFrame:CGRectMake(window.bounds.size.width - 236, 48, 220, 26)];
     badge.tag = kTag;
     badge.text = licensed ? @"Swift Software VIP" : @"License Invalid";
     badge.textAlignment = NSTextAlignmentCenter;
@@ -62,16 +138,8 @@ static void SwiftAttachWatermark(UIWindow *window) {
     badge.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
     badge.layer.cornerRadius = 6.0;
     badge.layer.masksToBounds = YES;
-    badge.layer.shadowColor = (licensed ? [UIColor cyanColor] : [UIColor redColor]).CGColor;
-    badge.layer.shadowRadius = 8.0;
-    badge.layer.shadowOpacity = 0.9;
     badge.userInteractionEnabled = NO;
     [window addSubview:badge];
-
-    [UIView animateWithDuration:1.4 delay:0.0 options:UIViewAnimationOptionAutoreverse | UIViewAnimationOptionRepeat | UIViewAnimationOptionAllowUserInteraction animations:^{
-        badge.alpha = 0.45;
-        badge.transform = CGAffineTransformMakeScale(1.03, 1.03);
-    } completion:nil];
 }
 
 %hook UIWindow
@@ -79,7 +147,35 @@ static void SwiftAttachWatermark(UIWindow *window) {
     %orig;
     @try {
         SwiftAttachWatermark(self);
+        SetupESP(self);
     } @catch (__unused NSException *ex) {}
+}
+%end
+
+#pragma mark - Anti-Report & Fake ID/Rank
+
+// Hook API Report (Ví dụ)
+%hook GarenaReportManager
+- (void)reportPlayer:(NSString *)playerID reason:(int)reason {
+    @try {
+        // Chặn đéo cho gửi report
+        NSLog(@"[SwiftSoftware] Blocked report against %@", playerID);
+        return;
+    } @catch (__unused NSException *ex) {}
+    %orig;
+}
+%end
+
+%hook LocalPlayer
+- (NSString *)getPlayerName {
+    @try {
+        return @"Swift Software";
+    } @catch (__unused NSException *ex) { return %orig; }
+}
+- (int)getRank {
+    @try {
+        return 999; // Fake rank Grandmaster
+    } @catch (__unused NSException *ex) { return %orig; }
 }
 %end
 
@@ -121,7 +217,7 @@ static OSStatus hooked_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result)
 }
 %end
 
-#pragma mark - Anti-Cheat (Hide Files & Debuggers)
+#pragma mark - Anti-Cheat
 
 %hook NSFileManager
 - (BOOL)fileExistsAtPath:(NSString *)path {
@@ -160,7 +256,6 @@ static uint32_t hooked__dyld_image_count(void) {
     } @catch (__unused NSException *ex) { return orig__dyld_image_count(); }
 }
 
-static const char *(*orig__dyld_get_image_name)(uint32_t image_index);
 static const char *hooked__dyld_get_image_name(uint32_t image_index) {
     @try {
         uint32_t total = orig__dyld_image_count();
