@@ -21,7 +21,6 @@
 #define PT_DENY_ATTACH 31
 #endif
 
-// Fix ptrace C++ mangling
 extern "C" int ptrace(int request, pid_t pid, caddr_t addr, int data);
 
 // ============================================================================
@@ -691,7 +690,7 @@ static void ApplyWaveToTitle(CATextLayer *textLayer, CAGradientLayer *grad, NSSt
 @end
 
 // ============================================================================
-// 7. RESET GUEST ACCOUNT & ANTI-CHEAT HOOKS
+// 7. ANTI-CHEAT HOOKS & FORWARD DECLARATIONS
 // ============================================================================
 static void ResetGuestAccount(void) {
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
@@ -759,8 +758,10 @@ static int hooked_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, 
     return ret;
 }
 
-// Use IsHiddenImage
+// Forward declarations for _dyld hooks
 static uint32_t (*orig__dyld_image_count)(void);
+static const char *(*orig__dyld_get_image_name)(uint32_t);
+
 static uint32_t hooked__dyld_image_count(void) {
     if (!gShieldHideDylib || !orig__dyld_image_count || !orig__dyld_get_image_name) return orig__dyld_image_count();
     uint32_t total = orig__dyld_image_count();
@@ -771,7 +772,6 @@ static uint32_t hooked__dyld_image_count(void) {
     return visible;
 }
 
-static const char *(*orig__dyld_get_image_name)(uint32_t);
 static const char *hooked__dyld_get_image_name(uint32_t idx) {
     if (!gShieldHideDylib || !orig__dyld_image_count || !orig__dyld_get_image_name) return orig__dyld_get_image_name(idx);
     uint32_t total = orig__dyld_image_count();
@@ -841,7 +841,6 @@ static const char *hooked__dyld_get_image_name(uint32_t idx) {
 %end
 
 %ctor {
-    // Use ResetGuestAccount
     if ([[NSUserDefaults standardUserDefaults] boolForKey:@"reset_guest"]) {
         [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"reset_guest"];
         ResetGuestAccount();
