@@ -10,7 +10,8 @@
 #import <mach-o/loader.h>
 #import <sys/sysctl.h>
 #import <sys/stat.h>
-#import <libproc.h>
+#import <sys/socket.h>
+#import <netinet/in.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <substrate.h>
@@ -30,7 +31,7 @@
 extern "C" int ptrace(int request, pid_t pid, caddr_t addr, int data);
 
 // ============================================================================
-// 1. ANTI-CHEAT 7 LAYERS (MERGED FROM AntiCheat7.xm)
+// 1. ANTI-CHEAT 7 LAYERS
 // ============================================================================
 static const char *kSelfImage = "SwiftSoftware.dylib";
 static const char *kHidePaths[] = {
@@ -112,7 +113,7 @@ static void *hook_dlopen(const char *path, int mode) {
     return orig_dlopen(path, mode);
 }
 
-// Layer 3: sysctl/proc
+// Layer 3: sysctl
 static int (*orig_sysctl)(int *, u_int, void *, size_t *, void *, size_t);
 static int hook_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
     int r = orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen);
@@ -122,15 +123,6 @@ static int hook_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, vo
         struct kinfo_proc *kp = (struct kinfo_proc *)oldp;
         kp->kp_proc.p_flag &= ~P_TRACED;
         kp->kp_proc.p_oppid = 0;
-    }
-    return r;
-}
-static int (*orig_proc_pidinfo)(int, int, uint64_t, void *, int);
-static int hook_proc_pidinfo(int pid, int flavor, uint64_t arg, void *buf, int sz) {
-    int r = orig_proc_pidinfo(pid, flavor, arg, buf, sz);
-    if (r > 0 && buf && flavor == PROC_PIDTBSDINFO) {
-        struct proc_bsdinfo *bi = (struct proc_bsdinfo *)buf;
-        bi->pbi_flags &= ~(PROC_FLAG_TRACED);
     }
     return r;
 }
@@ -965,7 +957,6 @@ static void ResolveUnitySymbols(void) {
         HOOK("dlsym",   hook_dlsym,   orig_dlsym);
         HOOK("dlopen",  hook_dlopen,  orig_dlopen);
         HOOK("sysctl",  hook_sysctl,  orig_sysctl);
-        HOOK("proc_pidinfo", hook_proc_pidinfo, orig_proc_pidinfo);
         HOOK("ptrace",  hook_ptrace,  orig_ptrace);
         HOOK("getppid", hook_getppid, orig_getppid);
         HOOK("connect", hook_connect, orig_connect);
