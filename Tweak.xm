@@ -1,4 +1,7 @@
 #import <Foundation/Foundation.h>
+#pragma clang diagnostic ignored "-Wunused-variable"
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wunused-const-variable"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <PhotosUI/PhotosUI.h>
