@@ -1,468 +1,20 @@
 #import <Foundation/Foundation.h>
 #pragma clang diagnostic ignored "-Wunused-variable"
 #pragma clang diagnostic ignored "-Wunused-function"
-#pragma clang diagnostic ignored "-Wunused-const-variable"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <PhotosUI/PhotosUI.h>
-#import <AdSupport/AdSupport.h>
-#import <Security/Security.h>
-#import <mach/mach.h>
-#import <mach/vm_map.h>
-#import <mach-o/dyld.h>
-#import <mach-o/loader.h>
-#import <sys/sysctl.h>
-#import <sys/stat.h>
-#import <sys/socket.h>
-#import <netinet/in.h>
 #import <objc/runtime.h>
-#import <objc/message.h>
 #import <substrate.h>
-#include <dlfcn.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <math.h>
-#include <string.h>
-#include <errno.h>
-#include <pthread.h>
-#include <vector>
 
-#ifndef PT_DENY_ATTACH
-#define PT_DENY_ATTACH 31
-#endif
-extern "C" int ptrace(int request, pid_t pid, caddr_t addr, int data);
-
-// ============================================================================
-// SAFE MEMORY READER
-// ============================================================================
-static bool SafeRead(uintptr_t addr, void *buf, size_t size) {
-    if (!addr || !buf || !size) return false;
-    vm_size_t out = 0;
-    kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)addr,
-                                         (vm_size_t)size, (vm_address_t)buf, &out);
-    return (kr == KERN_SUCCESS && out == size);
-}
-
-// ============================================================================
-// ANTI-CHEAT 7 LAYERS
-// ============================================================================
-static const char *kHidePaths[] = {
-    "/Applications/Cydia.app", "/Applications/Sileo.app", "/Applications/Zebra.app",
-    "/Library/MobileSubstrate", "/var/jb", "/var/lib/dpkg", "/var/lib/cydia",
-    "/usr/sbin/sshd", "/usr/bin/ssh", "/bin/bash", "/bin/sh", "/etc/apt",
-    "/usr/libexec/cydia", "/usr/lib/libsubstrate.dylib", "/usr/lib/libhooker.dylib",
-    "/usr/lib/libellekit.dylib", "/usr/lib/libfrida-gadget.dylib", NULL
-};
-static const char *kHideSubstr[] = {
-    "substrate", "Substrate", "ellekit", "libhooker", "cycript",
-    "frida", "Frida", "SwiftSoftware", "TweakInject", "MobileSubstrate", NULL
-};
-static BOOL pathIsHidden(const char *path) {
-    if (!path) return NO;
-    for (int i = 0; kHidePaths[i]; i++) if (strcmp(path, kHidePaths[i]) == 0) return YES;
-    for (int i = 0; kHideSubstr[i]; i++) if (strstr(path, kHideSubstr[i])) return YES;
-    return NO;
-}
-static BOOL strIsHidden(const char *s) {
-    if (!s) return NO;
-    for (int i = 0; kHideSubstr[i]; i++) if (strstr(s, kHideSubstr[i])) return YES;
-    return NO;
-}
-
-static int (*orig_stat)(const char *, struct stat *);
-static int hook_stat(const char *p, struct stat *st) {
-    if (pathIsHidden(p)) { errno = ENOENT; return -1; }
-    return orig_stat ? orig_stat(p, st) : -1;
-}
-static int (*orig_lstat)(const char *, struct stat *);
-static int hook_lstat(const char *p, struct stat *st) {
-    if (pathIsHidden(p)) { errno = ENOENT; return -1; }
-    return orig_lstat ? orig_lstat(p, st) : -1;
-}
-static int (*orig_access)(const char *, int);
-static int hook_access(const char *p, int m) {
-    if (pathIsHidden(p)) { errno = ENOENT; return -1; }
-    return orig_access ? orig_access(p, m) : -1;
-}
-static FILE *(*orig_fopen)(const char *, const char *);
-static FILE *hook_fopen(const char *p, const char *mode) {
-    if (pathIsHidden(p)) { errno = ENOENT; return NULL; }
-    return orig_fopen ? orig_fopen(p, mode) : NULL;
-}
-static const char *(*orig_dyld_get_image_name)(uint32_t);
-static const char *hook_dyld_get_image_name(uint32_t idx) {
-    const char *n = orig_dyld_get_image_name ? orig_dyld_get_image_name(idx) : NULL;
-    if (n && strIsHidden(n)) return "/usr/lib/libsystem_blocks.dylib";
-    return n;
-}
-static int (*orig_sysctl)(int *, u_int, void *, size_t *, void *, size_t);
-static int hook_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
-    int r = orig_sysctl ? orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen) : -1;
-    if (r != 0 || !name || namelen < 4) return r;
-    if (name[0] == CTL_KERN && name[1] == KERN_PROC && name[2] == KERN_PROC_PID &&
-        oldp && oldlenp && *oldlenp >= sizeof(struct kinfo_proc)) {
-        struct kinfo_proc *kp = (struct kinfo_proc *)oldp;
-        kp->kp_proc.p_flag &= ~P_TRACED;
-        kp->kp_proc.p_oppid = 0;
-    }
-    return r;
-}
-static int (*orig_ptrace)(int, pid_t, caddr_t, int);
-static int hook_ptrace(int req, pid_t pid, caddr_t addr, int data) {
-    if (req == PT_DENY_ATTACH) return 0;
-    return orig_ptrace ? orig_ptrace(req, pid, addr, data) : 0;
-}
-#define HOOK(name, hookfn, orig) do { void *p = dlsym(RTLD_DEFAULT, name); if (p) MSHookFunction(p, (void *)hookfn, (void **)&orig); } while (0)
-
-// ============================================================================
-// REAL FF OFFSETS
-// ============================================================================
-static const uintptr_t RVA_PLAYER_POSTUPDATE = 0x5B85290;
-static const uintptr_t RVA_GET_HP            = 0x05B93E38;
-static const uintptr_t RVA_GET_MAX_HP        = 0x05AF5B4C;
-static const uintptr_t RVA_GET_NICKNAME      = 0x05B15AF4;
-static const uintptr_t RVA_GET_HEAD_TF       = 0x05BB5D34;
-static const uintptr_t RVA_GET_HIP_TF        = 0x05BB5EE4;
-static const uintptr_t RVA_GET_L_ANKLE_TF    = 0x05BB632C;
-static const uintptr_t RVA_GET_R_ANKLE_TF    = 0x05BB6438;
-static const uintptr_t RVA_GET_L_HAND_TF     = 0x05B1B378;
-static const uintptr_t RVA_GET_R_HAND_TF     = 0x05B1B47C;
-static const uintptr_t RVA_TF_GET_POS        = 0x08DA9F3C;
-static const uintptr_t RVA_GET_MAIN_CAM      = 0x08D444B8;
-static const uintptr_t RVA_WORLD_TO_VIEWPORT = 0x08D43E38;
-static const uintptr_t RVA_GET_IS_VISIBLE    = 0x05B21214;
-static const uintptr_t RVA_GET_IS_DIEING     = 0x05B03378;
-
-static const uintptr_t OFF_PLAYER_TEAM       = 0x4A8;
-static const uintptr_t OFF_PLAYER_BOT        = 0x518;
-
-// ============================================================================
-// CONFIG
-// ============================================================================
-static BOOL gEspEnabled = YES, gShowBox = YES, gShowBones = YES, gShowLines = YES;
-static BOOL gShowName = YES, gShowDistance = YES, gShowHealth = YES, gShowCount = YES;
-static BOOL gTeamCheck = YES, gShowBots = YES, gWallCheckColor = YES;
-static float gMaxDist = 300.0f;
-static BOOL gAimEnabled = NO, gWaveGlow = YES;
-static float gAimFov = 120.0f, gWaveSpeed = 3.0f;
-
+static BOOL gWaveGlow = YES;
+static float gWaveSpeed = 3.0f;
 static NSString *ffCustomImagePath(void) {
     return [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/ff_bg.png"];
 }
 
 // ============================================================================
-// TYPES & PTRS
-// ============================================================================
-typedef struct { float x, y, z; } Vector3_t;
-typedef struct { float x, y; } Vector2_t;
-typedef struct { char klass[0x10]; int32_t length; uint16_t chars[1]; } Il2CppString_t;
-
-static uintptr_t gUnityBase = 0;
-
-typedef Vector3_t (*fn_get_pos)(void *tf);
-typedef Vector3_t (*fn_w2v)(void *cam, Vector3_t pos);
-typedef void *(*fn_cam_main)(void);
-typedef int (*fn_get_hp)(void *p);
-typedef int (*fn_get_maxhp)(void *p);
-typedef Il2CppString_t *(*fn_get_nick)(void *p);
-typedef void *(*fn_get_tf)(void *p);
-typedef bool (*fn_get_bool)(void *p);
-typedef void (*fn_post_update)(void *p, float a, float b);
-
-static fn_get_pos p_get_pos = NULL;
-static fn_w2v p_w2v = NULL;
-static fn_cam_main p_cam_main = NULL;
-static fn_get_hp p_get_hp = NULL;
-static fn_get_maxhp p_get_maxhp = NULL;
-static fn_get_nick p_get_nick = NULL;
-static fn_get_tf p_get_head_tf = NULL, p_get_hip_tf = NULL, p_get_lankle = NULL, p_get_rankle = NULL;
-static fn_get_tf p_get_lhand = NULL, p_get_rhand = NULL;
-static fn_get_bool p_is_visible = NULL, p_is_dieing = NULL;
-static fn_post_update p_post_update = NULL;
-
-static std::vector<void *> gPlayers;
-static pthread_mutex_t gPlayerLock = PTHREAD_MUTEX_INITIALIZER;
-
-static void *resolve_sym(uintptr_t rva) {
-    if (!gUnityBase) return NULL;
-    return (void *)(gUnityBase + rva);
-}
-
-typedef struct {
-    BOOL valid, isBot, isDead;
-    int team;
-    float hp, maxHp, dist;
-    char name[64];
-    Vector2_t pos, head;
-    BOOL hasBones;
-    Vector2_t bHead, bHips, bArmL, bArmR, bLegL, bLegR;
-    BOOL visible;
-} ESPPlayer_t;
-
-static int safeTeam(void *p) {
-    int t = 0;
-    if (p) SafeRead((uintptr_t)p + OFF_PLAYER_TEAM, &t, sizeof(t));
-    return t;
-}
-static BOOL safeBot(void *p) {
-    bool b = false;
-    if (p) SafeRead((uintptr_t)p + OFF_PLAYER_BOT, &b, sizeof(b));
-    return b;
-}
-static void getNick(void *p, char *out, size_t maxLen) {
-    out[0] = 0;
-    if (!p || !p_get_nick) return;
-    Il2CppString_t *s = p_get_nick(p);
-    if (!s) return;
-    int len = 0;
-    if (!SafeRead((uintptr_t)s + 0x10, &len, sizeof(int)) || len <= 0) return;
-    if (len > (int)maxLen) len = (int)maxLen - 1;
-    for (int i = 0; i < len; i++) {
-        uint16_t ch = 0;
-        if (!SafeRead((uintptr_t)s + 0x14 + i * 2, &ch, sizeof(ch))) break;
-        out[i] = (char)(ch & 0xFF);
-    }
-    out[len] = 0;
-}
-
-// ============================================================================
-// HOOK POSTUPDATE (GOM PLAYER AN TOÀN)
-// ============================================================================
-static void (*orig_PostUpdate)(void *p, float a, float b) = NULL;
-static void hook_PostUpdate(void *p, float a, float b) {
-    if (orig_PostUpdate) orig_PostUpdate(p, a, b);
-    if (!p) return;
-    pthread_mutex_lock(&gPlayerLock);
-    if (gPlayers.size() < 100) {
-        bool found = false;
-        for (void *x : gPlayers) if (x == p) { found = true; break; }
-        if (!found) gPlayers.push_back(p);
-    }
-    pthread_mutex_unlock(&gPlayerLock);
-}
-
-// ============================================================================
-// ESP OVERLAY
-// ============================================================================
-@interface SwiftESPOverlay : UIView
-@property (nonatomic, assign) NSInteger activeCount;
-@property (nonatomic, strong) NSArray<NSValue *> *snapshots;
-- (void)updateWithPlayers:(const ESPPlayer_t *)players count:(NSInteger)count;
-@end
-
-@implementation SwiftESPOverlay
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) { self.backgroundColor = [UIColor clearColor]; self.userInteractionEnabled = NO; self.opaque = NO; }
-    return self;
-}
-- (void)updateWithPlayers:(const ESPPlayer_t *)players count:(NSInteger)count {
-    self.activeCount = count;
-    NSMutableArray *arr = [NSMutableArray array];
-    for (NSInteger i = 0; i < count; i++) {
-        ESPPlayer_t p = players[i];
-        [arr addObject:[NSValue valueWithBytes:&p objCType:@encode(ESPPlayer_t)]];
-    }
-    self.snapshots = arr;
-    [self setNeedsDisplay];
-}
-- (void)drawText:(NSString *)text at:(CGPoint)pt color:(UIColor *)color size:(CGFloat)size {
-    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
-    ps.alignment = NSTextAlignmentCenter;
-    NSDictionary *attrs = @{
-        NSFontAttributeName: [UIFont boldSystemFontOfSize:size],
-        NSForegroundColorAttributeName: color,
-        NSStrokeColorAttributeName: [UIColor blackColor],
-        NSStrokeWidthAttributeName: @(-2.5),
-        NSParagraphStyleAttributeName: ps
-    };
-    [text drawInRect:CGRectMake(pt.x - 120, pt.y, 240, size + 4) withAttributes:attrs];
-}
-- (void)drawRect:(CGRect)rect {
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    if (!ctx) return;
-    CGContextClearRect(ctx, rect);
-    if (gShowCount) {
-        [self drawText:[NSString stringWithFormat:@"NEARBY: %ld", (long)self.activeCount]
-                    at:CGPointMake(rect.size.width * 0.5, 38)
-                 color:[UIColor redColor] size:13];
-    }
-    for (NSValue *val in self.snapshots) {
-        ESPPlayer_t p; [val getValue:&p];
-        if (!p.valid) continue;
-        float hgt = fabsf(p.pos.y - p.head.y);
-        if (hgt < 8) hgt = 24;
-        float wid = hgt * 0.55f;
-        float x = p.pos.x - wid * 0.5f;
-        float y = p.head.y;
-        UIColor *boxColor = [UIColor redColor];
-        if (gWallCheckColor) boxColor = p.visible ? [UIColor greenColor] : [UIColor redColor];
-        if (p.isBot) boxColor = [UIColor cyanColor];
-        if (p.isDead) boxColor = [UIColor yellowColor];
-        if (gShowBox) {
-            CGContextSetStrokeColorWithColor(ctx, boxColor.CGColor);
-            CGContextSetLineWidth(ctx, 1.6);
-            CGContextStrokeRect(ctx, CGRectMake(x, y, wid, hgt));
-        }
-        if (gShowLines) {
-            CGContextSetStrokeColorWithColor(ctx, [boxColor colorWithAlphaComponent:0.75f].CGColor);
-            CGContextSetLineWidth(ctx, 1.2);
-            CGContextMoveToPoint(ctx, rect.size.width * 0.5, rect.size.height);
-            CGContextAddLineToPoint(ctx, p.pos.x, y + hgt);
-            CGContextStrokePath(ctx);
-        }
-        if (gShowBones && p.hasBones) {
-            CGContextSetStrokeColorWithColor(ctx, [UIColor whiteColor].CGColor);
-            CGContextSetLineWidth(ctx, 1.3);
-            CGContextMoveToPoint(ctx, p.bHead.x, p.bHead.y);
-            CGContextAddLineToPoint(ctx, p.bHips.x, p.bHips.y);
-            CGContextMoveToPoint(ctx, p.bHips.x, p.bHips.y);
-            CGContextAddLineToPoint(ctx, p.bArmL.x, p.bArmL.y);
-            CGContextMoveToPoint(ctx, p.bHips.x, p.bHips.y);
-            CGContextAddLineToPoint(ctx, p.bArmR.x, p.bArmR.y);
-            CGContextMoveToPoint(ctx, p.bHips.x, p.bHips.y);
-            CGContextAddLineToPoint(ctx, p.bLegL.x, p.bLegL.y);
-            CGContextMoveToPoint(ctx, p.bHips.x, p.bHips.y);
-            CGContextAddLineToPoint(ctx, p.bLegR.x, p.bLegR.y);
-            CGContextStrokePath(ctx);
-        }
-        if (gShowName) {
-            [self drawText:[NSString stringWithUTF8String:p.name] at:CGPointMake(p.pos.x, y - 16) color:boxColor size:11];
-        }
-        if (gShowDistance) {
-            NSString *s = [NSString stringWithFormat:@"%dm | %d HP", (int)p.dist, (int)p.hp];
-            if (p.isDead) s = [s stringByAppendingString:@" [KNOCK]"];
-            [self drawText:s at:CGPointMake(p.pos.x, y + hgt + 3) color:boxColor size:10.5];
-        }
-        if (gShowHealth && p.maxHp > 0) {
-            float r = fmaxf(0, fminf(1, p.hp / p.maxHp));
-            UIColor *hc = r > 0.6 ? [UIColor greenColor] : (r > 0.3 ? [UIColor yellowColor] : [UIColor redColor]);
-            CGContextSetFillColorWithColor(ctx, [[UIColor blackColor] colorWithAlphaComponent:0.7f].CGColor);
-            CGContextFillRect(ctx, CGRectMake(x - 6, y, 3.5, hgt));
-            CGContextSetFillColorWithColor(ctx, hc.CGColor);
-            CGContextFillRect(ctx, CGRectMake(x - 6, y + hgt * (1 - r), 3.5, hgt * r));
-        }
-    }
-}
-@end
-
-// ============================================================================
-// ESP CONTROLLER (AN TOÀN, KHÔNG CRASH)
-// ============================================================================
-@interface SwiftESPController : NSObject
-@property (nonatomic, strong) CADisplayLink *link;
-@property (nonatomic, strong) SwiftESPOverlay *overlay;
-+ (instancetype)shared;
-- (void)start;
-- (void)tick;
-@end
-
-@implementation SwiftESPController
-+ (instancetype)shared {
-    static SwiftESPController *inst = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ inst = [[SwiftESPController alloc] init]; });
-    return inst;
-}
-- (void)start {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIWindow *win = nil;
-        for (UIWindow *w in [UIApplication sharedApplication].windows) if (w.isKeyWindow) { win = w; break; }
-        if (!win) win = [UIApplication sharedApplication].windows.firstObject;
-        if (!win) return;
-        if (!self.overlay) {
-            self.overlay = [[SwiftESPOverlay alloc] initWithFrame:win.bounds];
-            self.overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            [win addSubview:self.overlay];
-        }
-        if (!self.link) {
-            self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
-            [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-        }
-    });
-}
-- (void)tick {
-    @try {
-        if (!self.overlay || gUnityBase == 0) return;
-        if (!p_cam_main || !p_get_pos || !p_get_head_tf || !p_w2v) return;
-
-        void *cam = p_cam_main();
-        if (!cam) return;
-        CGSize scr = self.overlay.bounds.size;
-
-        ESPPlayer_t outPlayers[50];
-        memset(outPlayers, 0, sizeof(outPlayers));
-        NSInteger validCount = 0;
-
-        pthread_mutex_lock(&gPlayerLock);
-        std::vector<void *> snapshot = gPlayers;
-        pthread_mutex_unlock(&gPlayerLock);
-
-        for (void *p : snapshot) {
-            if (!p) continue;
-            if (p_is_dieing && p_is_dieing(p)) continue;
-            int team = safeTeam(p);
-            if (gTeamCheck && team == safeTeam(gPlayers.empty() ? NULL : gPlayers[0])) continue;
-
-            void *hTf = p_get_head_tf(p);
-            if (!hTf) continue;
-            Vector3_t headPos = p_get_pos(hTf);
-            Vector3_t footPos = headPos; footPos.y -= 1.8f;
-
-            Vector3_t hsp = p_w2v(cam, headPos);
-            Vector3_t fsp = p_w2v(cam, footPos);
-            if (hsp.z < 0.1f || fsp.z < 0.1f) continue;
-
-            ESPPlayer_t ep;
-            memset(&ep, 0, sizeof(ep));
-            ep.valid = YES;
-            ep.isBot = safeBot(p);
-            ep.team = team;
-            ep.hp = p_get_hp ? (float)p_get_hp(p) : 0;
-            ep.maxHp = p_get_maxhp ? (float)p_get_maxhp(p) : 100;
-            ep.isDead = p_is_dieing ? p_is_dieing(p) : false;
-            ep.visible = p_is_visible ? p_is_visible(p) : YES;
-            ep.pos = (Vector2_t){ fsp.x, fsp.y };
-            ep.head = (Vector2_t){ hsp.x, hsp.y };
-            getNick(p, ep.name, sizeof(ep.name));
-
-            if (gShowBones && p_get_hip_tf && p_get_lankle && p_get_rankle && p_get_lhand && p_get_rhand) {
-                void *bHip = p_get_hip_tf(p);
-                void *bLA = p_get_lankle(p);
-                void *bRA = p_get_rankle(p);
-                void *bLH = p_get_lhand(p);
-                void *bRH = p_get_rhand(p);
-                if (bHip && bLA && bRA && bLH && bRH) {
-                    Vector3_t vh = headPos;
-                    Vector3_t vhip = p_get_pos(bHip);
-                    Vector3_t vla = p_get_pos(bLA);
-                    Vector3_t vra = p_get_pos(bRA);
-                    Vector3_t vlh = p_get_pos(bLH);
-                    Vector3_t vrh = p_get_pos(bRH);
-                    Vector3_t sh = p_w2v(cam, vh);
-                    Vector3_t ship = p_w2v(cam, vhip);
-                    Vector3_t sla = p_w2v(cam, vla);
-                    Vector3_t sra = p_w2v(cam, vra);
-                    Vector3_t slh = p_w2v(cam, vlh);
-                    Vector3_t srh = p_w2v(cam, vrh);
-                    ep.hasBones = YES;
-                    ep.bHead = (Vector2_t){ sh.x, sh.y };
-                    ep.bHips = (Vector2_t){ ship.x, ship.y };
-                    ep.bArmL = (Vector2_t){ slh.x, slh.y };
-                    ep.bArmR = (Vector2_t){ srh.x, srh.y };
-                    ep.bLegL = (Vector2_t){ sla.x, sla.y };
-                    ep.bLegR = (Vector2_t){ sra.x, sra.y };
-                }
-            }
-            if (validCount < 50) outPlayers[validCount++] = ep;
-        }
-        [self.overlay updateWithPlayers:outPlayers count:validCount];
-    } @catch (NSException *e) {}
-}
-@end
-
-// ============================================================================
-// MENU UI
+// WAVE TEXT
 // ============================================================================
 static void ApplyWaveToTitle(CATextLayer *textLayer, CAGradientLayer *grad, NSString *txt, CGFloat size, BOOL glow, float speed) {
     textLayer.string = txt;
@@ -495,6 +47,30 @@ static void ApplyWaveToTitle(CATextLayer *textLayer, CAGradientLayer *grad, NSSt
     }
 }
 
+// ============================================================================
+// DEMO OVERLAY
+// ============================================================================
+@interface SwiftDemoOverlay : UIView
+@end
+@implementation SwiftDemoOverlay
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) { self.backgroundColor = [UIColor clearColor]; self.userInteractionEnabled = NO; }
+    return self;
+}
+- (void)drawRect:(CGRect)rect {
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+    CGContextClearRect(ctx, rect);
+    CGContextSetStrokeColorWithColor(ctx, [UIColor redColor].CGColor);
+    CGContextSetLineWidth(ctx, 2);
+    CGContextStrokeRect(ctx, CGRectMake(rect.size.width/2 - 50, rect.size.height/2 - 80, 100, 160));
+}
+@end
+
+// ============================================================================
+// MENU UI
+// ============================================================================
 @interface SwiftMainMenu : UIView <PHPickerViewControllerDelegate>
 @property (nonatomic, strong) UIView *bgView;
 @property (nonatomic, strong) UIImageView *bgImage;
@@ -503,7 +79,6 @@ static void ApplyWaveToTitle(CATextLayer *textLayer, CAGradientLayer *grad, NSSt
 @property (nonatomic, strong) CAGradientLayer *titleGrad;
 @property (nonatomic, strong) UIScrollView *scrollView;
 @property (nonatomic, strong) NSMutableArray<UIButton *> *tabBtns;
-@property (nonatomic, assign) NSInteger activeTab;
 @end
 
 @implementation SwiftMainMenu
@@ -551,7 +126,7 @@ static void ApplyWaveToTitle(CATextLayer *textLayer, CAGradientLayer *grad, NSSt
         [btn addTarget:self action:@selector(tabPressed:) forControlEvents:UIControlEventTouchUpInside];
         UILabel *l = [[UILabel alloc] initWithFrame:btn.bounds];
         l.text = titles[i]; l.font = [UIFont boldSystemFontOfSize:10.5];
-        l.textColor = [UIColor whiteColor]; l.textAlignment = NSTextAlignmentCenter; l.tag = 100;
+        l.textColor = [UIColor whiteColor]; l.textAlignment = NSTextAlignmentCenter;
         [btn addSubview:l];
         [self.headerView addSubview:btn];
         [self.tabBtns addObject:btn];
@@ -569,140 +144,12 @@ static void ApplyWaveToTitle(CATextLayer *textLayer, CAGradientLayer *grad, NSSt
 }
 - (void)tabPressed:(UIButton *)sender { [self selectTab:sender.tag]; }
 - (void)selectTab:(NSInteger)idx {
-    self.activeTab = idx;
-    for (UIButton *b in self.tabBtns) {
-        UILabel *l = (UILabel *)[b viewWithTag:100];
-        l.textColor = (b.tag == idx) ? [UIColor cyanColor] : [UIColor lightGrayColor];
-    }
     for (UIView *v in self.scrollView.subviews) [v removeFromSuperview];
-    if (idx == 0) [self buildFuncTab];
-    else if (idx == 1) [self buildEspTab];
-    else if (idx == 2) [self buildAimTab];
-    else if (idx == 3) [self buildShieldTab];
-    else [self buildCustomTab];
-}
-- (UIView *)makeCard:(CGRect)frame title:(NSString *)title isOn:(BOOL)on tag:(NSInteger)tag {
-    UIView *c = [[UIView alloc] initWithFrame:frame];
-    c.backgroundColor = [UIColor colorWithWhite:1 alpha:0.08];
-    c.layer.cornerRadius = 10; c.layer.borderWidth = 1;
-    c.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.15].CGColor;
-    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(12, 0, frame.size.width - 70, frame.size.height)];
-    l.text = title; l.textColor = [UIColor whiteColor]; l.font = [UIFont boldSystemFontOfSize:12.5];
-    [c addSubview:l];
-    UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectMake(frame.size.width - 58, (frame.size.height-31)/2, 51, 31)];
-    sw.on = on; sw.onTintColor = [UIColor cyanColor]; sw.tag = tag;
-    [sw addTarget:self action:@selector(swChanged:) forControlEvents:UIControlEventValueChanged];
-    [c addSubview:sw];
-    return c;
-}
-- (void)swChanged:(UISwitch *)sw {
-    switch (sw.tag) {
-        case 1: gEspEnabled = sw.isOn; break;
-        case 2: gShowBox = sw.isOn; break;
-        case 3: gShowBones = sw.isOn; break;
-        case 4: gShowLines = sw.isOn; break;
-        case 5: gShowName = sw.isOn; break;
-        case 6: gShowDistance = sw.isOn; break;
-        case 7: gShowHealth = sw.isOn; break;
-        case 8: gTeamCheck = sw.isOn; break;
-        case 9: gShowBots = sw.isOn; break;
-        case 10: gShowCount = sw.isOn; break;
-        case 11: gWallCheckColor = sw.isOn; break;
-        case 21: gAimEnabled = sw.isOn; break;
-        case 32: gWaveGlow = sw.isOn; [self updateWaveTitle]; break;
-    }
-}
-- (void)buildFuncTab {
-    CGFloat w = self.scrollView.bounds.size.width;
-    CGFloat y = 8;
-    NSArray *arr = @[
-        @{@"t": @"ESP Master", @"tag": @1, @"on": @(gEspEnabled)},
-        @{@"t": @"Aimbot Master", @"tag": @21, @"on": @(gAimEnabled)},
-        @{@"t": @"RGB Wave Glow", @"tag": @32, @"on": @(gWaveGlow)}
-    ];
-    for (NSDictionary *d in arr) {
-        [self.scrollView addSubview:[self makeCard:CGRectMake(12, y, w-24, 44) title:d[@"t"] isOn:[d[@"on"] boolValue] tag:[d[@"tag"] integerValue]]];
-        y += 50;
-    }
-    self.scrollView.contentSize = CGSizeMake(w, y+10);
-}
-- (void)buildEspTab {
-    CGFloat w = self.scrollView.bounds.size.width;
-    CGFloat y = 8;
-    NSArray *arr = @[
-        @{@"t": @"Show Box", @"tag": @2, @"on": @(gShowBox)},
-        @{@"t": @"Show Bones", @"tag": @3, @"on": @(gShowBones)},
-        @{@"t": @"Show Lines", @"tag": @4, @"on": @(gShowLines)},
-        @{@"t": @"Show Name", @"tag": @5, @"on": @(gShowName)},
-        @{@"t": @"Show Distance", @"tag": @6, @"on": @(gShowDistance)},
-        @{@"t": @"Show Health", @"tag": @7, @"on": @(gShowHealth)},
-        @{@"t": @"Team Check", @"tag": @8, @"on": @(gTeamCheck)},
-        @{@"t": @"Show Bots", @"tag": @9, @"on": @(gShowBots)},
-        @{@"t": @"Nearby Count", @"tag": @10, @"on": @(gShowCount)},
-        @{@"t": @"Wallcheck Color", @"tag": @11, @"on": @(gWallCheckColor)}
-    ];
-    for (NSDictionary *d in arr) {
-        [self.scrollView addSubview:[self makeCard:CGRectMake(12, y, w-24, 44) title:d[@"t"] isOn:[d[@"on"] boolValue] tag:[d[@"tag"] integerValue]]];
-        y += 50;
-    }
-    self.scrollView.contentSize = CGSizeMake(w, y+10);
-}
-- (void)buildAimTab {
-    CGFloat w = self.scrollView.bounds.size.width;
-    CGFloat y = 8;
-    NSArray *arr = @[
-        @{@"t": @"Aimbot Enable", @"tag": @21, @"on": @(gAimEnabled)}
-    ];
-    for (NSDictionary *d in arr) {
-        [self.scrollView addSubview:[self makeCard:CGRectMake(12, y, w-24, 44) title:d[@"t"] isOn:[d[@"on"] boolValue] tag:[d[@"tag"] integerValue]]];
-        y += 50;
-    }
-    self.scrollView.contentSize = CGSizeMake(w, y+10);
-}
-- (void)buildShieldTab {
-    CGFloat w = self.scrollView.bounds.size.width;
-    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(16, 16, w-32, 100)];
-    l.numberOfLines = 0; l.textColor = [UIColor whiteColor];
-    l.font = [UIFont fontWithName:@"Menlo" size:11];
-    l.text = @"AntiCheat7 Active:\n1-7 layers running.";
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(16, 20, self.scrollView.bounds.size.width-32, 40)];
+    l.textColor = [UIColor whiteColor]; l.font = [UIFont boldSystemFontOfSize:14];
+    l.text = [NSString stringWithFormat:@"Tab %ld (Demo UI)", (long)idx];
     [self.scrollView addSubview:l];
-    self.scrollView.contentSize = CGSizeMake(w, 120);
-}
-- (void)buildCustomTab {
-    CGFloat w = self.scrollView.bounds.size.width;
-    UIButton *pick = [UIButton buttonWithType:UIButtonTypeSystem];
-    pick.frame = CGRectMake(12, 12, w-24, 42);
-    pick.backgroundColor = [UIColor colorWithRed:0.6 green:0.3 blue:1 alpha:1];
-    [pick setTitle:@"Pick Custom Background" forState:UIControlStateNormal];
-    [pick setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    pick.layer.cornerRadius = 10;
-    [pick addTarget:self action:@selector(openPicker) forControlEvents:UIControlEventTouchUpInside];
-    [self.scrollView addSubview:pick];
-    self.scrollView.contentSize = CGSizeMake(w, 80);
-}
-- (void)openPicker {
-    UIViewController *root = nil;
-    for (UIWindow *w in [UIApplication sharedApplication].windows) {
-        if (w.isKeyWindow && w.rootViewController) { root = w.rootViewController; break; }
-    }
-    if (!root) root = [UIApplication sharedApplication].windows.firstObject.rootViewController;
-    if (!root) return;
-    PHPickerConfiguration *cfg = [[PHPickerConfiguration alloc] init];
-    cfg.filter = [PHPickerFilter imagesFilter];
-    PHPickerViewController *p = [[PHPickerViewController alloc] initWithConfiguration:cfg];
-    p.delegate = self;
-    [root presentViewController:p animated:YES completion:nil];
-}
-- (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
-    [picker dismissViewControllerAnimated:YES completion:nil];
-    if (results.count == 0) return;
-    [results.firstObject.itemProvider loadObjectOfClass:[UIImage class] completionHandler:^(id<NSItemProviderReading> obj, NSError *err) {
-        if ([obj isKindOfClass:[UIImage class]]) {
-            NSData *png = UIImagePNGRepresentation((UIImage *)obj);
-            [png writeToFile:ffCustomImagePath() atomically:YES];
-            dispatch_async(dispatch_get_main_queue(), ^{ [self reloadCustomBg]; });
-        }
-    }];
+    self.scrollView.contentSize = CGSizeMake(self.scrollView.bounds.size.width, 100);
 }
 - (void)animateOpen {
     [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.5 options:UIViewAnimationOptionAllowUserInteraction animations:^{
@@ -717,51 +164,21 @@ static void ApplyWaveToTitle(CATextLayer *textLayer, CAGradientLayer *grad, NSSt
 @end
 
 // ============================================================================
-// RESOLVE & HOOKS
+// HOOK UIWINDOW (CHỈ UI, KHÔNG HOOK HỆ THỐNG)
 // ============================================================================
-static void ResolveUnitySymbols(void) {
-    if (gUnityBase != 0) return;
-    uint32_t count = _dyld_image_count();
-    for (uint32_t i = 0; i < count; i++) {
-        const char *name = _dyld_get_image_name(i);
-        if (name && strstr(name, "UnityFramework")) {
-            gUnityBase = (uintptr_t)_dyld_get_image_header(i);
-            break;
-        }
-    }
-    if (gUnityBase == 0) return;
-
-    p_get_pos = (fn_get_pos)resolve_sym(RVA_TF_GET_POS);
-    p_w2v = (fn_w2v)resolve_sym(RVA_WORLD_TO_VIEWPORT);
-    p_cam_main = (fn_cam_main)resolve_sym(RVA_GET_MAIN_CAM);
-    p_get_hp = (fn_get_hp)resolve_sym(RVA_GET_HP);
-    p_get_maxhp = (fn_get_maxhp)resolve_sym(RVA_GET_MAX_HP);
-    p_get_nick = (fn_get_nick)resolve_sym(RVA_GET_NICKNAME);
-    p_get_head_tf = (fn_get_tf)resolve_sym(RVA_GET_HEAD_TF);
-    p_get_hip_tf = (fn_get_tf)resolve_sym(RVA_GET_HIP_TF);
-    p_get_lankle = (fn_get_tf)resolve_sym(RVA_GET_L_ANKLE_TF);
-    p_get_rankle = (fn_get_tf)resolve_sym(RVA_GET_R_ANKLE_TF);
-    p_get_lhand = (fn_get_tf)resolve_sym(RVA_GET_L_HAND_TF);
-    p_get_rhand = (fn_get_tf)resolve_sym(RVA_GET_R_HAND_TF);
-    p_is_visible = (fn_get_bool)resolve_sym(RVA_GET_IS_VISIBLE);
-    p_is_dieing = (fn_get_bool)resolve_sym(RVA_GET_IS_DIEING);
-
-    void *postUpdateAddr = resolve_sym(RVA_PLAYER_POSTUPDATE);
-    if (postUpdateAddr) {
-        MSHookFunction(postUpdateAddr, (void *)hook_PostUpdate, (void **)&orig_PostUpdate);
-    }
-}
-
 %hook UIWindow
 - (void)makeKeyAndVisible {
     %orig;
-    ResolveUnitySymbols();
-    [[SwiftESPController shared] start];
     static BOOL hooked = NO;
     if (!hooked) {
         hooked = YES;
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(ffToggleMenu)];
-        [self addGestureRecognizer:tap];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            SwiftDemoOverlay *ov = [[SwiftDemoOverlay alloc] initWithFrame:self.bounds];
+            ov.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [self addSubview:ov];
+            UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(ffToggleMenu)];
+            [self addGestureRecognizer:tap];
+        });
     }
 }
 - (void)ffToggleMenu {
@@ -778,19 +195,3 @@ static void ResolveUnitySymbols(void) {
     }
 }
 %end
-
-%ctor {
-    @autoreleasepool {
-        HOOK("stat", hook_stat, orig_stat);
-        HOOK("lstat", hook_lstat, orig_lstat);
-        HOOK("access", hook_access, orig_access);
-        HOOK("fopen", hook_fopen, orig_fopen);
-        HOOK("_dyld_get_image_name", hook_dyld_get_image_name, orig_dyld_get_image_name);
-        HOOK("sysctl", hook_sysctl, orig_sysctl);
-        HOOK("ptrace", hook_ptrace, orig_ptrace);
-        ResolveUnitySymbols();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            ResolveUnitySymbols();
-        });
-    }
-}
