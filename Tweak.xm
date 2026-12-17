@@ -8,7 +8,6 @@
 #import <mach/vm_map.h>
 #import <mach-o/dyld.h>
 #import <objc/runtime.h>
-#import <substrate.h>
 
 // ═════════════════════════════════════════════════════════════════════════════
 // SAFE READ
@@ -24,11 +23,11 @@ static bool SafeReadPtr(uintptr_t addr, void **out) { return SafeRead(addr, out,
 static bool SafeReadInt(uintptr_t addr, int *out)  { return SafeRead(addr, out, sizeof(int)); }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// RVA — giữ nguyên block gốc + thêm aim/silent/auto/fire
+// RVA
 // ═════════════════════════════════════════════════════════════════════════════
 static const uintptr_t RVA_GET_HP            = 0x05B93E38;
-static const uintptr_t RVA_CURRENT_MATCH     = 0x05DB7F50;
-static const uintptr_t RVA_CURRENT_LOCAL     = 0x05DB83E4;
+static const uintptr_t RVA_CURRENT_MATCH     = 0x05DB7F50;  // GameFacade.CurrentMatch (static)
+static const uintptr_t RVA_CURRENT_LOCAL     = 0x05DB83E4;  // GameFacade.CurrentLocalPlayer (static)
 static const uintptr_t RVA_GET_HEAD_TF       = 0x05BB5D34;
 static const uintptr_t RVA_GET_HIP_TF        = 0x05BB5EE4;
 static const uintptr_t RVA_GET_L_ANKLE_TF    = 0x05BB632C;
@@ -43,7 +42,6 @@ static const uintptr_t RVA_GET_IS_DIEING     = 0x05B03378;
 static const uintptr_t RVA_GET_MAX_HP        = 0x05AF5B4C;
 static const uintptr_t RVA_GET_NICKNAME      = 0x05B15AF4;
 
-// aim / silent / fire (từ PASS log + FFOffsets.h)
 static const uintptr_t RVA_GET_AIM_ROT       = 0x05B09A1C;
 static const uintptr_t RVA_SET_AIM_ROT       = 0x05B1C3E0;
 static const uintptr_t RVA_GET_IS_SIGHTING   = 0x05B0F4BC;
@@ -51,15 +49,13 @@ static const uintptr_t RVA_GET_IS_FIRING     = 0x05B05490;
 static const uintptr_t RVA_GET_IS_LOCAL_TEAM = 0x05B3D6FC;
 static const uintptr_t RVA_IS_REALLY_DEAD    = 0x05B1DD60;
 static const uintptr_t RVA_GET_TEAM          = 0x05B15994;
-static const uintptr_t RVA_POST_UPDATE       = 0x05B85290;
-static const uintptr_t RVA_RAYCAST           = 0x0696008C;
 
 static const uintptr_t OFF_PLAYER_TEAM       = 0x4A8;
 static const uintptr_t OFF_PLAYER_BOT        = 0x518;
 static const uintptr_t OFF_CUR_MATCH_DICT    = 0x148;
 
 // ═════════════════════════════════════════════════════════════════════════════
-// CONFIG — toggle toàn cục (menu ghi vào đây)
+// CONFIG
 // ═════════════════════════════════════════════════════════════════════════════
 static BOOL gEspEnabled = YES, gShowBox = YES, gShowBones = YES, gShowLines = YES;
 static BOOL gShowName = YES, gShowDistance = YES, gShowHealth = YES, gShowCount = YES;
@@ -68,7 +64,6 @@ static float gMaxDist = 300.0f;
 static BOOL gWaveGlow = YES;
 static float gWaveSpeed = 3.0f;
 
-// aim
 static BOOL gAimEnabled = NO;
 static BOOL gSilentAim = NO;
 static BOOL gSilentKill = NO;
@@ -76,16 +71,12 @@ static BOOL gAutoFire = NO;
 static BOOL gScopeOnly = NO;
 static BOOL gScopeFire = NO;
 static BOOL gAimWallCheck = NO;
-static float gAimFov = 180.0f;      // 180 default, slider 10..360
-static float gAimSmooth = 3.0f;     // 1 = instant, 20 = slow
-static int  gAimBone = 0;           // 0=head, 1=hip, 2=chest
-
-static NSString *ffCustomImagePath(void) {
-    return [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/ff_bg.png"];
-}
+static float gAimFov = 180.0f;
+static float gAimSmooth = 3.0f;
+static int  gAimBone = 0;
 
 // ═════════════════════════════════════════════════════════════════════════════
-// TYPES + RESOLVED PTRS
+// TYPES + PTRS
 // ═════════════════════════════════════════════════════════════════════════════
 typedef struct { float x, y, z; } Vector3_t;
 typedef struct { float x, y; } Vector2_t;
@@ -107,8 +98,6 @@ typedef bool       (*fn_get_bool)(void *p, void *method);
 typedef int        (*fn_get_int)(void *p, void *method);
 typedef Quaternion_t (*fn_get_quat)(void *p, void *method);
 typedef void       (*fn_set_aim)(void *p, Quaternion_t q, bool b, void *method);
-typedef void*      (*fn_post_upd)(void *self, float dt, float tm);
-typedef bool       (*fn_raycast)(Vector3_t origin, Vector3_t dir, float dist, int mask, void *m);
 
 static fn_get_pos      p_get_pos      = NULL;
 static fn_w2v          p_w2v          = NULL;
@@ -127,8 +116,6 @@ static fn_get_bool     p_is_visible   = NULL, p_is_dieing = NULL,
 static fn_get_int      p_get_team     = NULL;
 static fn_get_quat     p_get_aim_rot  = NULL;
 static fn_set_aim      p_set_aim_rot  = NULL;
-static fn_post_upd     p_orig_post_update = NULL;
-static fn_raycast      p_raycast      = NULL;
 
 static void *resolve_sym(uintptr_t rva) {
     if (!gUnityBase) return NULL;
@@ -169,7 +156,7 @@ static void getNick(void *p, char *out, size_t maxLen) {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// ESP OVERLAY — keng, animation mượt, wave glow
+// ESP OVERLAY
 // ═════════════════════════════════════════════════════════════════════════════
 @interface SwiftESPOverlay : UIView
 @property (nonatomic, assign) NSInteger activeCount;
@@ -193,13 +180,11 @@ static void getNick(void *p, char *out, size_t maxLen) {
         [arr addObject:[NSValue valueWithBytes:&p objCType:@encode(ESPPlayer_t)]];
     }
     self.snapshots = arr;
-
     CFTimeInterval now = CACurrentMediaTime();
     float dt = (float)(now - self.lastFrame);
     self.lastFrame = now;
     self.wavePhase += dt * gWaveSpeed;
     if (self.wavePhase > 6.28318f) self.wavePhase -= 6.28318f;
-
     [self setNeedsDisplay];
 }
 - (void)drawText:(NSString *)text at:(CGPoint)pt color:(UIColor *)color size:(CGFloat)size {
@@ -226,19 +211,16 @@ static void getNick(void *p, char *out, size_t maxLen) {
     for (NSValue *val in self.snapshots) {
         ESPPlayer_t p; [val getValue:&p];
         if (!p.valid) continue;
-
         float hgt = fabsf(p.pos.y - p.head.y);
         if (hgt < 8) hgt = 24;
         float wid = hgt * 0.55f;
         float x = p.pos.x - wid * 0.5f;
         float y = p.head.y;
-
         UIColor *boxColor = [UIColor redColor];
         if (gWallCheckColor) boxColor = p.visible ? [UIColor greenColor] : [UIColor redColor];
         if (p.isBot)  boxColor = [UIColor cyanColor];
         if (p.isDead) boxColor = [UIColor yellowColor];
 
-        // ── wave glow cho box ────────────────────────────────────────────────
         if (gWaveGlow && !p.isDead) {
             float pulse = 0.5f + 0.5f * sinf(self.wavePhase + x * 0.01f);
             UIColor *glow = [boxColor colorWithAlphaComponent:0.35f + 0.35f * pulse];
@@ -246,13 +228,11 @@ static void getNick(void *p, char *out, size_t maxLen) {
             CGContextSetLineWidth(ctx, 4.0);
             CGContextStrokeRect(ctx, CGRectMake(x - 1.5, y - 1.5, wid + 3, hgt + 3));
         }
-
         if (gShowBox) {
             CGContextSetStrokeColorWithColor(ctx, boxColor.CGColor);
             CGContextSetLineWidth(ctx, 1.6);
             CGContextStrokeRect(ctx, CGRectMake(x, y, wid, hgt));
         }
-
         if (gShowLines) {
             CGContextSetStrokeColorWithColor(ctx, [boxColor colorWithAlphaComponent:0.75f].CGColor);
             CGContextSetLineWidth(ctx, 1.2);
@@ -260,7 +240,6 @@ static void getNick(void *p, char *out, size_t maxLen) {
             CGContextAddLineToPoint(ctx, p.pos.x, y + hgt);
             CGContextStrokePath(ctx);
         }
-
         if (gShowBones && p.hasBones) {
             CGContextSetStrokeColorWithColor(ctx, [UIColor whiteColor].CGColor);
             CGContextSetLineWidth(ctx, 1.3);
@@ -276,7 +255,6 @@ static void getNick(void *p, char *out, size_t maxLen) {
             CGContextAddLineToPoint(ctx, p.bLegR.x, p.bLegR.y);
             CGContextStrokePath(ctx);
         }
-
         if (gShowName) {
             [self drawText:[NSString stringWithUTF8String:p.name]
                         at:CGPointMake(p.pos.x, y - 16) color:boxColor size:11];
@@ -294,8 +272,6 @@ static void getNick(void *p, char *out, size_t maxLen) {
             CGContextSetFillColorWithColor(ctx, hc.CGColor);
             CGContextFillRect(ctx, CGRectMake(x - 6, y + hgt * (1 - r), 3.5, hgt * r));
         }
-
-        // ── FOV circle vẽ khi aim bật ────────────────────────────────────────
         if (gAimEnabled && !gSilentAim) {
             float fovRadius = (gAimFov / 360.0f) * rect.size.width;
             CGContextSetStrokeColorWithColor(ctx, [[UIColor yellowColor] colorWithAlphaComponent:0.6f].CGColor);
@@ -309,7 +285,7 @@ static void getNick(void *p, char *out, size_t maxLen) {
 @end
 
 // ═════════════════════════════════════════════════════════════════════════════
-// SHARED ITERATOR — dùng chung cho ESP & aimbot
+// SHARED ITERATOR
 // ═════════════════════════════════════════════════════════════════════════════
 typedef void (^PlayerVisitor)(void *player, Vector3_t head, Vector3_t foot);
 
@@ -444,7 +420,6 @@ static void iterateMatchPlayers(void *match, void *localP, PlayerVisitor visitor
                     }
                 }
             }
-
             outPlayers[validCount++] = ep;
         });
 
@@ -456,7 +431,7 @@ static void iterateMatchPlayers(void *match, void *localP, PlayerVisitor visitor
 @end
 
 // ═════════════════════════════════════════════════════════════════════════════
-// AIMBOT — fov, silent, auto-fire, scope-only, wall check, smooth
+// AIMBOT
 // ═════════════════════════════════════════════════════════════════════════════
 static inline Quaternion_t quatLookAt(Vector3_t dir) {
     Vector3_t up = { 0, 1, 0 };
@@ -525,7 +500,6 @@ static inline Quaternion_t quatSlerp(Quaternion_t a, Quaternion_t b, float t) {
         void *match = p_cur_match(NULL);
         if (!cam || !localP || !match) return;
 
-        // scope-only gate
         if (gScopeOnly && p_is_sighting && !p_is_sighting(localP, NULL)) return;
 
         void *lHeadTf = p_get_head_tf(localP, NULL);
@@ -570,22 +544,12 @@ static inline Quaternion_t quatSlerp(Quaternion_t a, Quaternion_t b, float t) {
 
         if (gSilentAim || gSilentKill) {
             p_set_aim_rot(localP, want, true, NULL);
-            if (gSilentKill) {
-                // silent kill = silent + auto fire khi target trong FOV
-                // Fire trigger chưa có RVA — hook IsFiring ở bước sau
-                // (giữ flag để menu nối tiếp)
-            }
         } else {
             Quaternion_t cur = p_get_aim_rot(localP, NULL);
             float t = 1.0f / fmaxf(1.0f, gAimSmooth);
             if (t > 1.0f) t = 1.0f;
             Quaternion_t next = quatSlerp(cur, want, t);
             p_set_aim_rot(localP, next, true, NULL);
-        }
-
-        // scope-fire: nếu scope-only đang bật và có target → bắn khi scope (hook sau)
-        if (gScopeFire && gScopeOnly && p_is_sighting && p_is_sighting(localP, NULL)) {
-            // fire trigger — TODO hook IsFiring (RVA 0x05B05490) ở bước sau
         }
     } @catch (NSException *e) {
         // silent
@@ -594,7 +558,7 @@ static inline Quaternion_t quatSlerp(Quaternion_t a, Quaternion_t b, float t) {
 @end
 
 // ═════════════════════════════════════════════════════════════════════════════
-// MENU — draggable, tabbed, keng
+// MENU
 // ═════════════════════════════════════════════════════════════════════════════
 @interface SwiftMenuView : UIView
 @property (nonatomic, strong) UISegmentedControl *tabs;
@@ -736,22 +700,7 @@ static inline Quaternion_t quatSlerp(Quaternion_t a, Quaternion_t b, float t) {
 @end
 
 // ═════════════════════════════════════════════════════════════════════════════
-// HOOK — PostUpdate: gom player (không patch logic)
-// ═════════════════════════════════════════════════════════════════════════════
-static void hook_PostUpdate(void *self, float dt, float tm) {
-    if (p_orig_post_update) p_orig_post_update(self, dt, tm);
-}
-
-static void installHook(void) {
-    if (!gUnityBase || !p_orig_post_update) {
-        MSHookFunction((void *)(gUnityBase + RVA_POST_UPDATE),
-                       (void *)hook_PostUpdate,
-                       (void **)&p_orig_post_update);
-    }
-}
-
-// ═════════════════════════════════════════════════════════════════════════════
-// BASE RESOLVE + BOOT
+// BASE RESOLVE + BOOT — KHÔNG HOOK
 // ═════════════════════════════════════════════════════════════════════════════
 static void ffResolveBase(void) {
     gUnityBase = 0;
@@ -765,29 +714,29 @@ static void ffResolveBase(void) {
     }
     if (!gUnityBase) return;
 
-    p_get_pos       = (fn_get_pos)     resolve_sym(RVA_TF_GET_POS);
-    p_w2v           = (fn_w2v)         resolve_sym(RVA_WORLD_TO_VIEWPORT);
-    p_cam_main      = (fn_cam_main)    resolve_sym(RVA_GET_MAIN_CAM);
-    p_local_player  = (fn_local_player) resolve_sym(RVA_CURRENT_LOCAL);
-    p_cur_match     = (fn_cur_match)   resolve_sym(RVA_CURRENT_MATCH);
-    p_get_hp        = (fn_get_hp)      resolve_sym(RVA_GET_HP);
-    p_get_maxhp     = (fn_get_maxhp)   resolve_sym(RVA_GET_MAX_HP);
-    p_get_nick      = (fn_get_nick)    resolve_sym(RVA_GET_NICKNAME);
-    p_get_head_tf   = (fn_get_tf)      resolve_sym(RVA_GET_HEAD_TF);
-    p_get_hip_tf    = (fn_get_tf)      resolve_sym(RVA_GET_HIP_TF);
-    p_get_lankle    = (fn_get_tf)      resolve_sym(RVA_GET_L_ANKLE_TF);
-    p_get_rankle    = (fn_get_tf)      resolve_sym(RVA_GET_R_ANKLE_TF);
-    p_get_lhand     = (fn_get_tf)      resolve_sym(RVA_GET_L_HAND_TF);
-    p_get_rhand     = (fn_get_tf)      resolve_sym(RVA_GET_R_HAND_TF);
-    p_is_visible    = (fn_get_bool)    resolve_sym(RVA_GET_IS_VISIBLE);
-    p_is_dieing     = (fn_get_bool)    resolve_sym(RVA_GET_IS_DIEING);
-    p_is_sighting   = (fn_get_bool)    resolve_sym(RVA_GET_IS_SIGHTING);
-    p_is_firing     = (fn_get_bool)    resolve_sym(RVA_GET_IS_FIRING);
-    p_is_local_team = (fn_get_bool)    resolve_sym(RVA_GET_IS_LOCAL_TEAM);
-    p_is_really_dead = (fn_get_bool)   resolve_sym(RVA_IS_REALLY_DEAD);
-    p_get_team      = (fn_get_int)     resolve_sym(RVA_GET_TEAM);
-    p_get_aim_rot   = (fn_get_quat)    resolve_sym(RVA_GET_AIM_ROT);
-    p_set_aim_rot   = (fn_set_aim)     resolve_sym(RVA_SET_AIM_ROT);
+    p_get_pos        = (fn_get_pos)      resolve_sym(RVA_TF_GET_POS);
+    p_w2v            = (fn_w2v)          resolve_sym(RVA_WORLD_TO_VIEWPORT);
+    p_cam_main       = (fn_cam_main)     resolve_sym(RVA_GET_MAIN_CAM);
+    p_local_player   = (fn_local_player) resolve_sym(RVA_CURRENT_LOCAL);
+    p_cur_match      = (fn_cur_match)    resolve_sym(RVA_CURRENT_MATCH);
+    p_get_hp         = (fn_get_hp)       resolve_sym(RVA_GET_HP);
+    p_get_maxhp      = (fn_get_maxhp)    resolve_sym(RVA_GET_MAX_HP);
+    p_get_nick       = (fn_get_nick)     resolve_sym(RVA_GET_NICKNAME);
+    p_get_head_tf    = (fn_get_tf)       resolve_sym(RVA_GET_HEAD_TF);
+    p_get_hip_tf     = (fn_get_tf)       resolve_sym(RVA_GET_HIP_TF);
+    p_get_lankle     = (fn_get_tf)       resolve_sym(RVA_GET_L_ANKLE_TF);
+    p_get_rankle     = (fn_get_tf)       resolve_sym(RVA_GET_R_ANKLE_TF);
+    p_get_lhand      = (fn_get_tf)       resolve_sym(RVA_GET_L_HAND_TF);
+    p_get_rhand      = (fn_get_tf)       resolve_sym(RVA_GET_R_HAND_TF);
+    p_is_visible     = (fn_get_bool)     resolve_sym(RVA_GET_IS_VISIBLE);
+    p_is_dieing      = (fn_get_bool)     resolve_sym(RVA_GET_IS_DIEING);
+    p_is_sighting    = (fn_get_bool)     resolve_sym(RVA_GET_IS_SIGHTING);
+    p_is_firing      = (fn_get_bool)     resolve_sym(RVA_GET_IS_FIRING);
+    p_is_local_team  = (fn_get_bool)     resolve_sym(RVA_GET_IS_LOCAL_TEAM);
+    p_is_really_dead = (fn_get_bool)     resolve_sym(RVA_IS_REALLY_DEAD);
+    p_get_team       = (fn_get_int)      resolve_sym(RVA_GET_TEAM);
+    p_get_aim_rot    = (fn_get_quat)     resolve_sym(RVA_GET_AIM_ROT);
+    p_set_aim_rot    = (fn_set_aim)      resolve_sym(RVA_SET_AIM_ROT);
 }
 
 __attribute__((constructor))
@@ -798,15 +747,11 @@ static void ffBoot(void) {
         [[SwiftESPController shared] start];
         [[SwiftAimbot shared] start];
 
-        // menu
         UIWindow *win = nil;
         for (UIWindow *w in [UIApplication sharedApplication].windows) if (w.isKeyWindow) { win = w; break; }
         if (!win) win = [UIApplication sharedApplication].windows.firstObject;
         if (!win) return;
         SwiftMenuView *m = [[SwiftMenuView alloc] initWithFrame:CGRectMake(20, 90, 260, 420)];
         [win addSubview:m];
-
-        // hook — an toàn: chỉ gắn sau khi base resolve
-        installHook();
     });
 }
