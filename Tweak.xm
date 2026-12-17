@@ -43,16 +43,8 @@ static bool SafeRead(uintptr_t addr, void *buf, size_t size) {
     return (kr == KERN_SUCCESS && out == size);
 }
 
-static bool SafeReadPtr(uintptr_t addr, void **out) {
-    return SafeRead(addr, out, sizeof(void *));
-}
-
-static bool SafeReadInt(uintptr_t addr, int *out) {
-    return SafeRead(addr, out, sizeof(int));
-}
-
 // ============================================================================
-// 1. ANTI-CHEAT 7 LAYERS (rút gọn an toàn)
+// ANTI-CHEAT 7 LAYERS
 // ============================================================================
 static const char *kHidePaths[] = {
     "/Applications/Cydia.app", "/Applications/Sileo.app", "/Applications/Zebra.app",
@@ -65,7 +57,6 @@ static const char *kHideSubstr[] = {
     "substrate", "Substrate", "ellekit", "libhooker", "cycript",
     "frida", "Frida", "SwiftSoftware", "TweakInject", "MobileSubstrate", NULL
 };
-
 static BOOL pathIsHidden(const char *path) {
     if (!path) return NO;
     for (int i = 0; kHidePaths[i]; i++) if (strcmp(path, kHidePaths[i]) == 0) return YES;
@@ -98,21 +89,11 @@ static FILE *hook_fopen(const char *p, const char *mode) {
     if (pathIsHidden(p)) { errno = ENOENT; return NULL; }
     return orig_fopen ? orig_fopen(p, mode) : NULL;
 }
-
 static const char *(*orig_dyld_get_image_name)(uint32_t);
 static const char *hook_dyld_get_image_name(uint32_t idx) {
     const char *n = orig_dyld_get_image_name ? orig_dyld_get_image_name(idx) : NULL;
     if (n && strIsHidden(n)) return "/usr/lib/libsystem_blocks.dylib";
     return n;
-}
-static int (*orig_dladdr)(const void *, Dl_info *);
-static int hook_dladdr(const void *addr, Dl_info *info) {
-    int r = orig_dladdr ? orig_dladdr(addr, info) : 0;
-    if (r && info && info->dli_fname && strIsHidden(info->dli_fname)) {
-        info->dli_fname = "/usr/lib/libsystem_blocks.dylib";
-        info->dli_sname = NULL; info->dli_saddr = 0;
-    }
-    return r;
 }
 static int (*orig_sysctl)(int *, u_int, void *, size_t *, void *, size_t);
 static int hook_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
@@ -126,62 +107,37 @@ static int hook_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, vo
     }
     return r;
 }
-static BOOL (*orig_canOpenURL)(id, SEL, NSURL *);
-static BOOL hook_canOpenURL(id self, SEL _cmd, NSURL *url) {
-    if (!url) return NO;
-    NSString *s = url.absoluteString.lowercaseString;
-    NSArray *bad = @[@"cydia://", @"sileo://", @"zbra://", @"filza://", @"undecimus://", @"frida://"];
-    for (NSString *b in bad) if ([s hasPrefix:b]) return NO;
-    return orig_canOpenURL ? orig_canOpenURL(self, _cmd, url) : NO;
-}
-static BOOL (*orig_fileExists)(id, SEL, NSString *);
-static BOOL hook_fileExists(id self, SEL _cmd, NSString *path) {
-    if (path && pathIsHidden(path.UTF8String)) return NO;
-    return orig_fileExists ? orig_fileExists(self, _cmd, path) : NO;
-}
 static int (*orig_ptrace)(int, pid_t, caddr_t, int);
 static int hook_ptrace(int req, pid_t pid, caddr_t addr, int data) {
     if (req == PT_DENY_ATTACH) return 0;
     return orig_ptrace ? orig_ptrace(req, pid, addr, data) : 0;
 }
-static int (*orig_connect)(int, const struct sockaddr *, socklen_t);
-static int hook_connect(int fd, const struct sockaddr *addr, socklen_t len) {
-    if (addr && addr->sa_family == AF_INET) {
-        const struct sockaddr_in *in = (const struct sockaddr_in *)addr;
-        int port = ntohs(in->sin_port);
-        if (port == 27042 || port == 27043) { errno = ECONNREFUSED; return -1; }
-    }
-    return orig_connect ? orig_connect(fd, addr, len) : -1;
-}
-
 #define HOOK(name, hookfn, orig) do { void *p = dlsym(RTLD_DEFAULT, name); if (p) MSHookFunction(p, (void *)hookfn, (void **)&orig); } while (0)
 
 // ============================================================================
-// 2. REAL FF OFFSETS
+// REAL FF OFFSETS
 // ============================================================================
-static const uintptr_t RVA_GET_HP               = 0x05B93E38;
-static const uintptr_t RVA_CURRENT_MATCH        = 0x05DB7F50;
-static const uintptr_t RVA_GET_LOCAL_PLAYER     = 0x034CE240;
-static const uintptr_t RVA_GET_HEAD_TF          = 0x05BB5D34;
-static const uintptr_t RVA_GET_HIP_TF           = 0x05BB5EE4;
-static const uintptr_t RVA_GET_L_ANKLE_TF       = 0x05BB632C;
-static const uintptr_t RVA_GET_R_ANKLE_TF       = 0x05BB6438;
-static const uintptr_t RVA_GET_L_HAND_TF        = 0x05B1B378;
-static const uintptr_t RVA_GET_R_HAND_TF        = 0x05B1B47C;
-static const uintptr_t RVA_TF_GET_POS           = 0x08DA9F3C;
-static const uintptr_t RVA_GET_MAIN_CAM         = 0x08D444B8;
-static const uintptr_t RVA_WORLD_TO_VIEWPORT    = 0x08D43E38;
-static const uintptr_t RVA_GET_IS_VISIBLE       = 0x05B21214;
-static const uintptr_t RVA_GET_IS_DIEING        = 0x05B03378;
-static const uintptr_t RVA_GET_MAX_HP           = 0x05AF5B4C;
-static const uintptr_t RVA_GET_NICKNAME         = 0x05B15AF4;
+static const uintptr_t RVA_PLAYER_POSTUPDATE = 0x5B85290;
+static const uintptr_t RVA_GET_HP            = 0x05B93E38;
+static const uintptr_t RVA_GET_MAX_HP        = 0x05AF5B4C;
+static const uintptr_t RVA_GET_NICKNAME      = 0x05B15AF4;
+static const uintptr_t RVA_GET_HEAD_TF       = 0x05BB5D34;
+static const uintptr_t RVA_GET_HIP_TF        = 0x05BB5EE4;
+static const uintptr_t RVA_GET_L_ANKLE_TF    = 0x05BB632C;
+static const uintptr_t RVA_GET_R_ANKLE_TF    = 0x05BB6438;
+static const uintptr_t RVA_GET_L_HAND_TF     = 0x05B1B378;
+static const uintptr_t RVA_GET_R_HAND_TF     = 0x05B1B47C;
+static const uintptr_t RVA_TF_GET_POS        = 0x08DA9F3C;
+static const uintptr_t RVA_GET_MAIN_CAM      = 0x08D444B8;
+static const uintptr_t RVA_WORLD_TO_VIEWPORT = 0x08D43E38;
+static const uintptr_t RVA_GET_IS_VISIBLE    = 0x05B21214;
+static const uintptr_t RVA_GET_IS_DIEING     = 0x05B03378;
 
-static const uintptr_t OFF_PLAYER_TEAM          = 0x4A8;
-static const uintptr_t OFF_PLAYER_BOT           = 0x518;
-static const uintptr_t OFF_CUR_MATCH_DICT       = 0x148; // Dictionary<byte, Player>
+static const uintptr_t OFF_PLAYER_TEAM       = 0x4A8;
+static const uintptr_t OFF_PLAYER_BOT        = 0x518;
 
 // ============================================================================
-// 3. CONFIG
+// CONFIG
 // ============================================================================
 static BOOL gEspEnabled = YES, gShowBox = YES, gShowBones = YES, gShowLines = YES;
 static BOOL gShowName = YES, gShowDistance = YES, gShowHealth = YES, gShowCount = YES;
@@ -195,7 +151,7 @@ static NSString *ffCustomImagePath(void) {
 }
 
 // ============================================================================
-// 4. TYPES & PTRS
+// TYPES & PTRS
 // ============================================================================
 typedef struct { float x, y, z; } Vector3_t;
 typedef struct { float x, y; } Vector2_t;
@@ -206,25 +162,26 @@ static uintptr_t gUnityBase = 0;
 typedef Vector3_t (*fn_get_pos)(void *tf);
 typedef Vector3_t (*fn_w2v)(void *cam, Vector3_t pos);
 typedef void *(*fn_cam_main)(void);
-typedef void *(*fn_local_player)(void);
-typedef void *(*fn_cur_match)(void);
 typedef int (*fn_get_hp)(void *p);
 typedef int (*fn_get_maxhp)(void *p);
 typedef Il2CppString_t *(*fn_get_nick)(void *p);
 typedef void *(*fn_get_tf)(void *p);
 typedef bool (*fn_get_bool)(void *p);
+typedef void (*fn_post_update)(void *p, float a, float b);
 
 static fn_get_pos p_get_pos = NULL;
 static fn_w2v p_w2v = NULL;
 static fn_cam_main p_cam_main = NULL;
-static fn_local_player p_local_player = NULL;
-static fn_cur_match p_cur_match = NULL;
 static fn_get_hp p_get_hp = NULL;
 static fn_get_maxhp p_get_maxhp = NULL;
 static fn_get_nick p_get_nick = NULL;
 static fn_get_tf p_get_head_tf = NULL, p_get_hip_tf = NULL, p_get_lankle = NULL, p_get_rankle = NULL;
 static fn_get_tf p_get_lhand = NULL, p_get_rhand = NULL;
 static fn_get_bool p_is_visible = NULL, p_is_dieing = NULL;
+static fn_post_update p_post_update = NULL;
+
+static std::vector<void *> gPlayers;
+static pthread_mutex_t gPlayerLock = PTHREAD_MUTEX_INITIALIZER;
 
 static void *resolve_sym(uintptr_t rva) {
     if (!gUnityBase) return NULL;
@@ -242,12 +199,12 @@ typedef struct {
     BOOL visible;
 } ESPPlayer_t;
 
-static int safeReadTeam(void *p) {
+static int safeTeam(void *p) {
     int t = 0;
     if (p) SafeRead((uintptr_t)p + OFF_PLAYER_TEAM, &t, sizeof(t));
     return t;
 }
-static BOOL safeReadBot(void *p) {
+static BOOL safeBot(void *p) {
     bool b = false;
     if (p) SafeRead((uintptr_t)p + OFF_PLAYER_BOT, &b, sizeof(b));
     return b;
@@ -269,7 +226,23 @@ static void getNick(void *p, char *out, size_t maxLen) {
 }
 
 // ============================================================================
-// 5. ESP OVERLAY
+// HOOK POSTUPDATE (GOM PLAYER AN TOÀN)
+// ============================================================================
+static void (*orig_PostUpdate)(void *p, float a, float b) = NULL;
+static void hook_PostUpdate(void *p, float a, float b) {
+    if (orig_PostUpdate) orig_PostUpdate(p, a, b);
+    if (!p) return;
+    pthread_mutex_lock(&gPlayerLock);
+    if (gPlayers.size() < 100) {
+        bool found = false;
+        for (void *x : gPlayers) if (x == p) { found = true; break; }
+        if (!found) gPlayers.push_back(p);
+    }
+    pthread_mutex_unlock(&gPlayerLock);
+}
+
+// ============================================================================
+// ESP OVERLAY
 // ============================================================================
 @interface SwiftESPOverlay : UIView
 @property (nonatomic, assign) NSInteger activeCount;
@@ -322,12 +295,10 @@ static void getNick(void *p, char *out, size_t maxLen) {
         float wid = hgt * 0.55f;
         float x = p.pos.x - wid * 0.5f;
         float y = p.head.y;
-
         UIColor *boxColor = [UIColor redColor];
         if (gWallCheckColor) boxColor = p.visible ? [UIColor greenColor] : [UIColor redColor];
         if (p.isBot) boxColor = [UIColor cyanColor];
         if (p.isDead) boxColor = [UIColor yellowColor];
-
         if (gShowBox) {
             CGContextSetStrokeColorWithColor(ctx, boxColor.CGColor);
             CGContextSetLineWidth(ctx, 1.6);
@@ -376,7 +347,7 @@ static void getNick(void *p, char *out, size_t maxLen) {
 @end
 
 // ============================================================================
-// 6. ESP CONTROLLER (SAFE READ, NO CRASH)
+// ESP CONTROLLER (AN TOÀN, KHÔNG CRASH)
 // ============================================================================
 @interface SwiftESPController : NSObject
 @property (nonatomic, strong) CADisplayLink *link;
@@ -412,90 +383,57 @@ static void getNick(void *p, char *out, size_t maxLen) {
 }
 - (void)tick {
     @try {
-        if (!self.overlay || gUnityBase == 0 || !p_local_player || !p_cam_main) return;
+        if (!self.overlay || gUnityBase == 0) return;
+        if (!p_cam_main || !p_get_pos || !p_get_head_tf || !p_w2v) return;
+
         void *cam = p_cam_main();
-        void *localP = p_local_player();
-        if (!cam || !localP) return;
-
-        void *match = p_cur_match ? p_cur_match() : NULL;
-        if (!match) {
-            [self.overlay updateWithPlayers:NULL count:0];
-            return;
-        }
-
-        // Đọc an toàn Dictionary<byte, Player> tại match + 0x148
-        uintptr_t dictAddr = (uintptr_t)match + OFF_CUR_MATCH_DICT;
-        uintptr_t entriesPtr = 0;
-        int count = 0;
-        // Cấu trúc Dictionary trong IL2CPP: entries ở +0x18, count ở +0x20
-        if (!SafeReadPtr(dictAddr + 0x18, (void **)&entriesPtr)) {
-            [self.overlay updateWithPlayers:NULL count:0];
-            return;
-        }
-        if (!SafeReadInt(dictAddr + 0x20, &count) || count <= 0 || count > 200 || !entriesPtr) {
-            [self.overlay updateWithPlayers:NULL count:0];
-            return;
-        }
+        if (!cam) return;
+        CGSize scr = self.overlay.bounds.size;
 
         ESPPlayer_t outPlayers[50];
         memset(outPlayers, 0, sizeof(outPlayers));
         NSInteger validCount = 0;
 
-        Vector3_t localHead = {0,0,0};
-        void *lHeadTf = p_get_head_tf ? p_get_head_tf(localP) : NULL;
-        if (lHeadTf && p_get_pos) localHead = p_get_pos(lHeadTf);
+        pthread_mutex_lock(&gPlayerLock);
+        std::vector<void *> snapshot = gPlayers;
+        pthread_mutex_unlock(&gPlayerLock);
 
-        int localTeam = safeReadTeam(localP);
-
-        for (int i = 0; i < count && validCount < 50; i++) {
-            // DictionaryEntry: m_HashCode (4 byte) + padding (4) + key (4/8) + value (8)
-            // Trong Unity IL2CPP arm64: entry = 24 byte (hash 4 + pad 4 + key 4 + pad 4 + value 8)
-            uintptr_t entryAddr = entriesPtr + i * 24;
-            int hash = 0;
-            if (!SafeReadInt(entryAddr, &hash) || hash < 0) continue;
-            void *p = NULL;
-            if (!SafeReadPtr(entryAddr + 16, &p) || !p || p == localP) continue;
-
+        for (void *p : snapshot) {
+            if (!p) continue;
             if (p_is_dieing && p_is_dieing(p)) continue;
-            int team = safeReadTeam(p);
-            if (gTeamCheck && team == localTeam) continue;
-            BOOL bot = safeReadBot(p);
-            if (!gShowBots && bot) continue;
+            int team = safeTeam(p);
+            if (gTeamCheck && team == safeTeam(gPlayers.empty() ? NULL : gPlayers[0])) continue;
 
-            void *hTf = p_get_head_tf ? p_get_head_tf(p) : NULL;
-            if (!hTf || !p_get_pos) continue;
+            void *hTf = p_get_head_tf(p);
+            if (!hTf) continue;
             Vector3_t headPos = p_get_pos(hTf);
             Vector3_t footPos = headPos; footPos.y -= 1.8f;
 
-            float dx = headPos.x - localHead.x, dy = headPos.y - localHead.y, dz = headPos.z - localHead.z;
-            float dist = sqrtf(dx*dx + dy*dy + dz*dz);
-            if (dist > gMaxDist) continue;
-
-            if (!p_w2v) continue;
             Vector3_t hsp = p_w2v(cam, headPos);
             Vector3_t fsp = p_w2v(cam, footPos);
             if (hsp.z < 0.1f || fsp.z < 0.1f) continue;
 
             ESPPlayer_t ep;
             memset(&ep, 0, sizeof(ep));
-            ep.valid = YES; ep.isBot = bot; ep.team = team;
+            ep.valid = YES;
+            ep.isBot = safeBot(p);
+            ep.team = team;
             ep.hp = p_get_hp ? (float)p_get_hp(p) : 0;
             ep.maxHp = p_get_maxhp ? (float)p_get_maxhp(p) : 100;
             ep.isDead = p_is_dieing ? p_is_dieing(p) : false;
             ep.visible = p_is_visible ? p_is_visible(p) : YES;
-            ep.dist = dist;
             ep.pos = (Vector2_t){ fsp.x, fsp.y };
             ep.head = (Vector2_t){ hsp.x, hsp.y };
             getNick(p, ep.name, sizeof(ep.name));
 
-            if (gShowBones) {
-                void *bHip = p_get_hip_tf ? p_get_hip_tf(p) : NULL;
-                void *bLA = p_get_lankle ? p_get_lankle(p) : NULL;
-                void *bRA = p_get_rankle ? p_get_rankle(p) : NULL;
-                void *bLH = p_get_lhand ? p_get_lhand(p) : NULL;
-                void *bRH = p_get_rhand ? p_get_rhand(p) : NULL;
+            if (gShowBones && p_get_hip_tf && p_get_lankle && p_get_rankle && p_get_lhand && p_get_rhand) {
+                void *bHip = p_get_hip_tf(p);
+                void *bLA = p_get_lankle(p);
+                void *bRA = p_get_rankle(p);
+                void *bLH = p_get_lhand(p);
+                void *bRH = p_get_rhand(p);
                 if (bHip && bLA && bRA && bLH && bRH) {
-                    Vector3_t vh = p_get_pos(hTf);
+                    Vector3_t vh = headPos;
                     Vector3_t vhip = p_get_pos(bHip);
                     Vector3_t vla = p_get_pos(bLA);
                     Vector3_t vra = p_get_pos(bRA);
@@ -516,18 +454,15 @@ static void getNick(void *p, char *out, size_t maxLen) {
                     ep.bLegR = (Vector2_t){ sra.x, sra.y };
                 }
             }
-            outPlayers[validCount++] = ep;
+            if (validCount < 50) outPlayers[validCount++] = ep;
         }
-
         [self.overlay updateWithPlayers:outPlayers count:validCount];
-    } @catch (NSException *e) {
-        // Silent fail
-    }
+    } @catch (NSException *e) {}
 }
 @end
 
 // ============================================================================
-// 7. MENU UI
+// MENU UI
 // ============================================================================
 static void ApplyWaveToTitle(CATextLayer *textLayer, CAGradientLayer *grad, NSString *txt, CGFloat size, BOOL glow, float speed) {
     textLayer.string = txt;
@@ -782,7 +717,7 @@ static void ApplyWaveToTitle(CATextLayer *textLayer, CAGradientLayer *grad, NSSt
 @end
 
 // ============================================================================
-// 8. RESOLVE & HOOKS
+// RESOLVE & HOOKS
 // ============================================================================
 static void ResolveUnitySymbols(void) {
     if (gUnityBase != 0) return;
@@ -799,8 +734,6 @@ static void ResolveUnitySymbols(void) {
     p_get_pos = (fn_get_pos)resolve_sym(RVA_TF_GET_POS);
     p_w2v = (fn_w2v)resolve_sym(RVA_WORLD_TO_VIEWPORT);
     p_cam_main = (fn_cam_main)resolve_sym(RVA_GET_MAIN_CAM);
-    p_local_player = (fn_local_player)resolve_sym(RVA_GET_LOCAL_PLAYER);
-    p_cur_match = (fn_cur_match)resolve_sym(RVA_CURRENT_MATCH);
     p_get_hp = (fn_get_hp)resolve_sym(RVA_GET_HP);
     p_get_maxhp = (fn_get_maxhp)resolve_sym(RVA_GET_MAX_HP);
     p_get_nick = (fn_get_nick)resolve_sym(RVA_GET_NICKNAME);
@@ -812,6 +745,11 @@ static void ResolveUnitySymbols(void) {
     p_get_rhand = (fn_get_tf)resolve_sym(RVA_GET_R_HAND_TF);
     p_is_visible = (fn_get_bool)resolve_sym(RVA_GET_IS_VISIBLE);
     p_is_dieing = (fn_get_bool)resolve_sym(RVA_GET_IS_DIEING);
+
+    void *postUpdateAddr = resolve_sym(RVA_PLAYER_POSTUPDATE);
+    if (postUpdateAddr) {
+        MSHookFunction(postUpdateAddr, (void *)hook_PostUpdate, (void **)&orig_PostUpdate);
+    }
 }
 
 %hook UIWindow
@@ -848,16 +786,8 @@ static void ResolveUnitySymbols(void) {
         HOOK("access", hook_access, orig_access);
         HOOK("fopen", hook_fopen, orig_fopen);
         HOOK("_dyld_get_image_name", hook_dyld_get_image_name, orig_dyld_get_image_name);
-        HOOK("dladdr", hook_dladdr, orig_dladdr);
         HOOK("sysctl", hook_sysctl, orig_sysctl);
         HOOK("ptrace", hook_ptrace, orig_ptrace);
-        HOOK("connect", hook_connect, orig_connect);
-
-        Class app = objc_getClass("UIApplication");
-        if (app) MSHookMessageEx(app, @selector(canOpenURL:), (IMP)hook_canOpenURL, (IMP *)&orig_canOpenURL);
-        Class fm = objc_getClass("NSFileManager");
-        if (fm) MSHookMessageEx(fm, @selector(fileExistsAtPath:), (IMP)hook_fileExists, (IMP *)&orig_fileExists);
-
         ResolveUnitySymbols();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             ResolveUnitySymbols();
