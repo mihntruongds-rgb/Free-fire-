@@ -26,8 +26,8 @@ static bool SafeReadInt(uintptr_t addr, int *out)  { return SafeRead(addr, out, 
 // RVA
 // ═════════════════════════════════════════════════════════════════════════════
 static const uintptr_t RVA_GET_HP            = 0x05B93E38;
-static const uintptr_t RVA_CURRENT_MATCH     = 0x05DB7F50;  // GameFacade.CurrentMatch (static)
-static const uintptr_t RVA_CURRENT_LOCAL     = 0x05DB83E4;  // GameFacade.CurrentLocalPlayer (static)
+static const uintptr_t RVA_CURRENT_MATCH     = 0x05DB7F50;
+static const uintptr_t RVA_CURRENT_LOCAL     = 0x05DB83E4;
 static const uintptr_t RVA_GET_HEAD_TF       = 0x05BB5D34;
 static const uintptr_t RVA_GET_HIP_TF        = 0x05BB5EE4;
 static const uintptr_t RVA_GET_L_ANKLE_TF    = 0x05BB632C;
@@ -359,8 +359,10 @@ static void iterateMatchPlayers(void *match, void *localP, PlayerVisitor visitor
 
         if (!gEspEnabled) { [self.overlay updateWithPlayers:NULL count:0]; return; }
 
+        // ── FIX block array: dùng con trỏ ────────────────────────────────────
         ESPPlayer_t outPlayers[50];
         memset(outPlayers, 0, sizeof(outPlayers));
+        ESPPlayer_t *outPtr = outPlayers;
         __block NSInteger validCount = 0;
 
         Vector3_t localHead = {0,0,0};
@@ -420,10 +422,10 @@ static void iterateMatchPlayers(void *match, void *localP, PlayerVisitor visitor
                     }
                 }
             }
-            outPlayers[validCount++] = ep;
+            outPtr[validCount++] = ep;
         });
 
-        [self.overlay updateWithPlayers:outPlayers count:validCount];
+        [self.overlay updateWithPlayers:outPtr count:validCount];
     } @catch (NSException *e) {
         // silent
     }
@@ -607,7 +609,7 @@ static inline Quaternion_t quatSlerp(Quaternion_t a, Quaternion_t b, float t) {
 }
 - (void)rebuild {
     for (UIView *v in self.content.subviews) [v removeFromSuperview];
-    CGFloat y = 6;
+    self.content.contentSize = CGSizeMake(self.content.bounds.size.width, 0);
     CGFloat w = self.content.bounds.size.width;
 
     if (self.currentTab == 0) {
@@ -646,7 +648,6 @@ static inline Quaternion_t quatSlerp(Quaternion_t a, Quaternion_t b, float t) {
         [self addSwitch:@"Wave Glow"    val:gWaveGlow      set:^(BOOL v){ gWaveGlow = v; }];
         [self addSlider:@"Wave Speed"   val:gWaveSpeed     min:0.5 max:8 set:^(float v){ gWaveSpeed = v; }];
     }
-    self.content.contentSize = CGSizeMake(w, y + 10);
 }
 - (void)addSwitch:(NSString *)title val:(BOOL)val set:(void (^)(BOOL))setter {
     CGFloat w = self.content.bounds.size.width;
