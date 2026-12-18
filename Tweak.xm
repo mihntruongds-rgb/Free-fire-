@@ -2,15 +2,12 @@
 #pragma clang diagnostic ignored "-Wunused-variable"
 #pragma clang diagnostic ignored "-Wunused-function"
 #import <UIKit/UIKit.h>
-#import <QuartzCore/QuartzCore.h>
 #import <mach/mach.h>
 #import <mach/vm_map.h>
 #import <mach-o/dyld.h>
 #import <objc/runtime.h>
 
-// ═════════════════════════════════════════════════════════════════════════════
-// SAFE READ — chỉ đọc, không ghi, không hook
-// ═════════════════════════════════════════════════════════════════════════════
+// ── Safe read ────────────────────────────────────────────────────────────────
 static bool SafeRead(uintptr_t addr, void *buf, size_t size) {
     if (!addr || !buf || !size) return false;
     vm_size_t out = 0;
@@ -21,36 +18,16 @@ static bool SafeRead(uintptr_t addr, void *buf, size_t size) {
 static bool SafeReadPtr(uintptr_t addr, void **out) { return SafeRead(addr, out, sizeof(void*)); }
 static bool SafeReadInt(uintptr_t addr, int *out)  { return SafeRead(addr, out, sizeof(int)); }
 
-// ═════════════════════════════════════════════════════════════════════════════
-// RVA — CHỈ ĐỌC, không đụng hàm có side effect
-// ═════════════════════════════════════════════════════════════════════════════
-static const uintptr_t RVA_CURRENT_MATCH     = 0x05DB7F50;  // GameFacade.CurrentMatch (static, read)
-static const uintptr_t RVA_CURRENT_LOCAL     = 0x05DB83E4;  // GameFacade.CurrentLocalPlayer (static, read)
-static const uintptr_t RVA_GET_HEAD_TF       = 0x05BB5D34;  // Player.GetHeadTF (read)
-static const uintptr_t RVA_GET_HIP_TF        = 0x05BB5EE4;  // Player.GetHipTF (read)
-static const uintptr_t RVA_GET_L_ANKLE_TF    = 0x05BB632C;  // read
-static const uintptr_t RVA_GET_R_ANKLE_TF    = 0x05BB6438;  // read
-static const uintptr_t RVA_GET_L_HAND_TF     = 0x05B1B378;  // read
-static const uintptr_t RVA_GET_R_HAND_TF     = 0x05B1B47C;  // read
-static const uintptr_t RVA_TF_GET_POS        = 0x08DA9F3C;  // Transform.get_position (read)
-static const uintptr_t RVA_GET_MAIN_CAM      = 0x08D444B8;  // Camera.main (static, read)
-static const uintptr_t RVA_WORLD_TO_VIEWPORT = 0x08D43E38;  // Camera.WorldToViewportPoint (read)
-static const uintptr_t RVA_GET_IS_VISIBLE    = 0x05B21214;  // Player.IsVisible (read)
-static const uintptr_t RVA_GET_IS_DIEING     = 0x05B03378;  // Player.get_IsDieing (read)
-static const uintptr_t RVA_GET_MAX_HP        = 0x05AF5B4C;  // Player.get_MaxHP (read)
-static const uintptr_t RVA_GET_HP            = 0x05B93E38;  // Player.get_CurHP (read)
-static const uintptr_t RVA_GET_NICKNAME      = 0x05B15AF4;  // Player.get_NickName (read)
-
-static const uintptr_t OFF_PLAYER_TEAM       = 0x4A8;
-static const uintptr_t OFF_PLAYER_BOT        = 0x518;
+// ── RVA ──────────────────────────────────────────────────────────────────────
+static const uintptr_t RVA_CURRENT_MATCH     = 0x05DB7F50;
+static const uintptr_t RVA_CURRENT_LOCAL     = 0x05DB83E4;
+static const uintptr_t RVA_GET_HEAD_TF       = 0x05BB5D34;
+static const uintptr_t RVA_TF_GET_POS        = 0x08DA9F3C;
+static const uintptr_t RVA_GET_MAIN_CAM      = 0x08D444B8;
+static const uintptr_t RVA_WORLD_TO_VIEWPORT = 0x08D43E38;
 static const uintptr_t OFF_CUR_MATCH_DICT    = 0x148;
 
-// ═════════════════════════════════════════════════════════════════════════════
-// TYPES + PTRS
-// ═════════════════════════════════════════════════════════════════════════════
 typedef struct { float x, y, z; } Vector3_t;
-typedef struct { float x, y; } Vector2_t;
-typedef struct { char klass[0x10]; int32_t length; uint16_t chars[1]; } Il2CppString_t;
 
 static uintptr_t gUnityBase = 0;
 
@@ -59,24 +36,14 @@ typedef Vector3_t  (*fn_w2v)(void *cam, Vector3_t pos, void *method);
 typedef void*      (*fn_cam_main)(void *method);
 typedef void*      (*fn_local_player)(void *method);
 typedef void*      (*fn_cur_match)(void *method);
-typedef int        (*fn_get_hp)(void *p, void *method);
-typedef int        (*fn_get_maxhp)(void *p, void *method);
-typedef Il2CppString_t* (*fn_get_nick)(void *p, void *method);
 typedef void*      (*fn_get_tf)(void *p, void *method);
-typedef bool       (*fn_get_bool)(void *p, void *method);
 
 static fn_get_pos      p_get_pos      = NULL;
 static fn_w2v          p_w2v          = NULL;
 static fn_cam_main     p_cam_main     = NULL;
 static fn_local_player p_local_player = NULL;
 static fn_cur_match    p_cur_match    = NULL;
-static fn_get_hp       p_get_hp       = NULL;
-static fn_get_maxhp    p_get_maxhp    = NULL;
-static fn_get_nick     p_get_nick     = NULL;
-static fn_get_tf       p_get_head_tf  = NULL, p_get_hip_tf = NULL,
-                       p_get_lankle = NULL, p_get_rankle = NULL,
-                       p_get_lhand  = NULL, p_get_rhand  = NULL;
-static fn_get_bool     p_is_visible   = NULL, p_is_dieing = NULL;
+static fn_get_tf       p_get_head_tf  = NULL;
 
 static void *resolve_sym(uintptr_t rva) {
     if (!gUnityBase) return NULL;
@@ -84,341 +51,203 @@ static void *resolve_sym(uintptr_t rva) {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// SNAPSHOT
+// LOG FILE — ghi vào Documents/ffprobe.log
+// Mở bằng app Files: On My iPhone → FreeFire → ffprobe.log
 // ═════════════════════════════════════════════════════════════════════════════
-typedef struct {
-    BOOL valid, isBot, isDead;
-    int team;
-    float hp, maxHp, dist;
-    char name[64];
-    Vector2_t tl, tr, bl, br;   // 3D box corners (top-left, top-right, bottom-left, bottom-right)
-    Vector2_t head, foot;       // điểm giữa
-    BOOL hasBones;
-    Vector2_t bHead, bHips, bArmL, bArmR, bLegL, bLegR;
-    BOOL visible;
-} ESPPlayer_t;
+static NSString *gLogPath = nil;
 
-static int  safeTeam(void *p) { int  t = 0; if (p) SafeRead((uintptr_t)p + OFF_PLAYER_TEAM, &t, sizeof(t)); return t; }
-static BOOL safeBot (void *p) { bool b = false; if (p) SafeRead((uintptr_t)p + OFF_PLAYER_BOT, &b, sizeof(b)); return b; }
+static void logInit(void) {
+    if (gLogPath) return;
+    NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docDir = paths.firstObject;
+    gLogPath = [docDir stringByAppendingPathComponent:@"ffprobe.log"];
+    // xoá file cũ mỗi lần chạy
+    [[NSFileManager defaultManager] removeItemAtPath:gLogPath error:nil];
+}
 
-static void getNick(void *p, char *out, size_t maxLen) {
-    out[0] = 0;
-    if (!p || !p_get_nick) return;
-    Il2CppString_t *s = p_get_nick(p, NULL);
-    if (!s) return;
-    int len = 0;
-    if (!SafeRead((uintptr_t)s + 0x10, &len, sizeof(int)) || len <= 0) return;
-    if (len > (int)maxLen) len = (int)maxLen - 1;
-    for (int i = 0; i < len; i++) {
-        uint16_t ch = 0;
-        if (!SafeRead((uintptr_t)s + 0x14 + i * 2, &ch, sizeof(ch))) break;
-        out[i] = (char)(ch & 0xFF);
+static void logLine(NSString *fmt, ...) {
+    logInit();
+    va_list args;
+    va_start(args, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:args];
+    va_end(args);
+
+    NSString *line = [NSString stringWithFormat:@"[%@] %@\n",
+                      [NSDate date], msg];
+
+    // append vào file
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:gLogPath];
+    if (!fh) {
+        [line writeToFile:gLogPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    } else {
+        [fh seekToEndOfFile];
+        [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+        [fh closeFile];
     }
-    out[len] = 0;
+    NSLog(@"FFPROBE: %@", msg);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// OVERLAY — 3D corner box, line, name, hp
+// PROBE
 // ═════════════════════════════════════════════════════════════════════════════
-@interface SwiftESPOverlay : UIView
-@property (nonatomic, assign) NSInteger activeCount;
-@property (nonatomic, strong) NSArray<NSValue *> *snapshots;
-- (void)updateWithPlayers:(const ESPPlayer_t *)players count:(NSInteger)count;
-@end
+static int gProbeStep = 0;
 
-@implementation SwiftESPOverlay
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) { self.backgroundColor = [UIColor clearColor]; self.userInteractionEnabled = NO; self.opaque = NO; }
-    return self;
-}
-- (void)updateWithPlayers:(const ESPPlayer_t *)players count:(NSInteger)count {
-    self.activeCount = count;
-    NSMutableArray *arr = [NSMutableArray array];
-    for (NSInteger i = 0; i < count; i++) {
-        ESPPlayer_t p = players[i];
-        [arr addObject:[NSValue valueWithBytes:&p objCType:@encode(ESPPlayer_t)]];
+static void probe(void) {
+    logLine(@"=== start === step=%d", gProbeStep);
+
+    if (gProbeStep == 0) {
+        gUnityBase = 0;
+        for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+            const char *nm = _dyld_get_image_name(i);
+            if (!nm) continue;
+            if (strstr(nm, "UnityFramework")) {
+                gUnityBase = (uintptr_t)_dyld_get_image_header(i);
+                break;
+            }
+        }
+        logLine(@"[0] base = %p", (void*)gUnityBase);
+        if (!gUnityBase) { logLine(@"base NULL — UnityFramework not found"); gProbeStep = 99; return; }
+
+        p_get_pos      = (fn_get_pos)      resolve_sym(RVA_TF_GET_POS);
+        p_w2v          = (fn_w2v)          resolve_sym(RVA_WORLD_TO_VIEWPORT);
+        p_cam_main     = (fn_cam_main)     resolve_sym(RVA_GET_MAIN_CAM);
+        p_local_player = (fn_local_player) resolve_sym(RVA_CURRENT_LOCAL);
+        p_cur_match    = (fn_cur_match)    resolve_sym(RVA_CURRENT_MATCH);
+        p_get_head_tf  = (fn_get_tf)       resolve_sym(RVA_GET_HEAD_TF);
+
+        logLine(@"[0] cam=%p local=%p match=%p head=%p pos=%p w2v=%p",
+                p_cam_main, p_local_player, p_cur_match, p_get_head_tf, p_get_pos, p_w2v);
+        gProbeStep = 1;
     }
-    self.snapshots = arr;
-    [self setNeedsDisplay];
-}
-- (void)drawText:(NSString *)text at:(CGPoint)pt color:(UIColor *)color size:(CGFloat)size {
-    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
-    ps.alignment = NSTextAlignmentCenter;
-    NSDictionary *attrs = @{
-        NSFontAttributeName: [UIFont boldSystemFontOfSize:size],
-        NSForegroundColorAttributeName: color,
-        NSStrokeColorAttributeName: [UIColor blackColor],
-        NSStrokeWidthAttributeName: @(-2.5),
-        NSParagraphStyleAttributeName: ps
-    };
-    [text drawInRect:CGRectMake(pt.x - 120, pt.y, 240, size + 4) withAttributes:attrs];
-}
-// ── 3D corner box — vẽ từng đoạn ngắn ở 4 góc, không vẽ full rect ────────────
-- (void)drawCornerBox:(CGContextRef)ctx rect:(CGRect)r color:(UIColor *)color cornerLen:(CGFloat)len {
-    CGContextSetStrokeColorWithColor(ctx, color.CGColor);
-    CGContextSetLineWidth(ctx, 1.8);
-    CGFloat x = r.origin.x, y = r.origin.y, w = r.size.width, h = r.size.height;
-    // top-left
-    CGContextMoveToPoint(ctx, x, y + len); CGContextAddLineToPoint(ctx, x, y); CGContextAddLineToPoint(ctx, x + len, y);
-    // top-right
-    CGContextMoveToPoint(ctx, x + w - len, y); CGContextAddLineToPoint(ctx, x + w, y); CGContextAddLineToPoint(ctx, x + w, y + len);
-    // bottom-left
-    CGContextMoveToPoint(ctx, x, y + h - len); CGContextAddLineToPoint(ctx, x, y + h); CGContextAddLineToPoint(ctx, x + len, y + h);
-    // bottom-right
-    CGContextMoveToPoint(ctx, x + w - len, y + h); CGContextAddLineToPoint(ctx, x + w, y + h); CGContextAddLineToPoint(ctx, x + w, y + h - len);
-    CGContextStrokePath(ctx);
-}
-- (void)drawRect:(CGRect)rect {
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    if (!ctx) return;
-    CGContextClearRect(ctx, rect);
-    [self drawText:[NSString stringWithFormat:@"%ld", (long)self.activeCount]
-                at:CGPointMake(rect.size.width * 0.5, 38)
-             color:[UIColor redColor] size:13];
 
-    for (NSValue *val in self.snapshots) {
-        ESPPlayer_t p; [val getValue:&p];
-        if (!p.valid) continue;
-
-        // ── box từ 4 góc đã tính sẵn (3D projection) ─────────────────────────
-        CGRect r = CGRectMake(p.tl.x, p.tl.y, p.tr.x - p.tl.x, p.bl.y - p.tl.y);
-        if (r.size.width < 6 || r.size.height < 12) {
-            r = CGRectMake(p.head.x - 8, p.head.y, 16, fmaxf(24, p.foot.y - p.head.y));
-        }
-
-        UIColor *boxColor = [UIColor redColor];
-        if (p.visible) boxColor = [UIColor greenColor];
-        if (p.isBot)   boxColor = [UIColor cyanColor];
-        if (p.isDead)  boxColor = [UIColor yellowColor];
-
-        // ── 3D corner box ────────────────────────────────────────────────────
-        CGFloat cl = fminf(r.size.width, r.size.height) * 0.28f;
-        [self drawCornerBox:ctx rect:r color:boxColor cornerLen:cl];
-
-        // ── line từ đáy màn hình lên chân ────────────────────────────────────
-        CGContextSetStrokeColorWithColor(ctx, [boxColor colorWithAlphaComponent:0.7f].CGColor);
-        CGContextSetLineWidth(ctx, 1.2);
-        CGContextMoveToPoint(ctx, rect.size.width * 0.5, rect.size.height);
-        CGContextAddLineToPoint(ctx, p.head.x, r.origin.y + r.size.height);
-        CGContextStrokePath(ctx);
-
-        // ── skeleton (nếu có) ────────────────────────────────────────────────
-        if (p.hasBones) {
-            CGContextSetStrokeColorWithColor(ctx, [UIColor whiteColor].CGColor);
-            CGContextSetLineWidth(ctx, 1.3);
-            CGContextMoveToPoint(ctx, p.bHead.x, p.bHead.y); CGContextAddLineToPoint(ctx, p.bHips.x, p.bHips.y);
-            CGContextMoveToPoint(ctx, p.bHips.x, p.bHips.y); CGContextAddLineToPoint(ctx, p.bArmL.x, p.bArmL.y);
-            CGContextMoveToPoint(ctx, p.bHips.x, p.bHips.y); CGContextAddLineToPoint(ctx, p.bArmR.x, p.bArmR.y);
-            CGContextMoveToPoint(ctx, p.bHips.x, p.bHips.y); CGContextAddLineToPoint(ctx, p.bLegL.x, p.bLegL.y);
-            CGContextMoveToPoint(ctx, p.bHips.x, p.bHips.y); CGContextAddLineToPoint(ctx, p.bLegR.x, p.bLegR.y);
-            CGContextStrokePath(ctx);
-        }
-
-        // ── name ─────────────────────────────────────────────────────────────
-        [self drawText:[NSString stringWithUTF8String:p.name]
-                    at:CGPointMake(r.origin.x + r.size.width * 0.5, r.origin.y - 16)
-                 color:boxColor size:11];
-
-        // ── hp text ──────────────────────────────────────────────────────────
-        NSString *s = [NSString stringWithFormat:@"%dm | %d/%d",
-                       (int)p.dist, (int)p.hp, (int)p.maxHp];
-        if (p.isDead) s = [s stringByAppendingString:@" [KNOCK]"];
-        [self drawText:s at:CGPointMake(r.origin.x + r.size.width * 0.5, r.origin.y + r.size.height + 3)
-                 color:boxColor size:10.5];
-
-        // ── health bar dọc ───────────────────────────────────────────────────
-        if (p.maxHp > 0) {
-            float hpRatio = fmaxf(0, fminf(1, p.hp / p.maxHp));
-            UIColor *hc = hpRatio > 0.6 ? [UIColor greenColor] : (hpRatio > 0.3 ? [UIColor yellowColor] : [UIColor redColor]);
-            CGContextSetFillColorWithColor(ctx, [[UIColor blackColor] colorWithAlphaComponent:0.7f].CGColor);
-            CGContextFillRect(ctx, CGRectMake(r.origin.x - 6, r.origin.y, 3.5, r.size.height));
-            CGContextSetFillColorWithColor(ctx, hc.CGColor);
-            CGContextFillRect(ctx, CGRectMake(r.origin.x - 6, r.origin.y + r.size.height * (1 - hpRatio),
-                                              3.5, r.size.height * hpRatio));
-        }
-    }
-}
-@end
-
-// ═════════════════════════════════════════════════════════════════════════════
-// CONTROLLER
-// ═════════════════════════════════════════════════════════════════════════════
-@interface SwiftESPController : NSObject
-@property (nonatomic, strong) CADisplayLink *link;
-@property (nonatomic, strong) SwiftESPOverlay *overlay;
-+ (instancetype)shared;
-- (void)start;
-@end
-
-@implementation SwiftESPController
-+ (instancetype)shared {
-    static SwiftESPController *inst = nil; static dispatch_once_t once;
-    dispatch_once(&once, ^{ inst = [[SwiftESPController alloc] init]; });
-    return inst;
-}
-- (void)start {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIWindow *win = nil;
-        for (UIWindow *w in [UIApplication sharedApplication].windows) if (w.isKeyWindow) { win = w; break; }
-        if (!win) win = [UIApplication sharedApplication].windows.firstObject;
-        if (!win) return;
-        if (!self.overlay) {
-            self.overlay = [[SwiftESPOverlay alloc] initWithFrame:win.bounds];
-            self.overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            [win addSubview:self.overlay];
-        }
-        if (!self.link) {
-            self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
-            [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-        }
-    });
-}
-- (void)tick {
-    @try {
-        if (!self.overlay || gUnityBase == 0) return;
-        if (!p_cam_main || !p_get_pos || !p_get_head_tf || !p_w2v) return;
-
+    if (gProbeStep == 1) {
+        logLine(@"[1] calling p_cam_main(NULL)...");
         void *cam = p_cam_main(NULL);
-        void *localP = p_local_player ? p_local_player(NULL) : NULL;
-        void *match = p_cur_match ? p_cur_match(NULL) : NULL;
-        if (!cam || !localP || !match) return;
+        logLine(@"[1] cam = %p", cam);
+        gProbeStep = 2;
+    }
 
+    if (gProbeStep == 2) {
+        logLine(@"[2] calling p_local_player(NULL)...");
+        void *localP = p_local_player(NULL);
+        logLine(@"[2] localP = %p", localP);
+        gProbeStep = 3;
+    }
+
+    if (gProbeStep == 3) {
+        logLine(@"[3] calling p_cur_match(NULL)...");
+        void *match = p_cur_match(NULL);
+        logLine(@"[3] match = %p", match);
+        gProbeStep = 4;
+    }
+
+    if (gProbeStep == 4) {
+        void *match = p_cur_match(NULL);
+        if (!match) { logLine(@"[4] match NULL, skip"); gProbeStep = 99; return; }
         uintptr_t dictAddr = (uintptr_t)match + OFF_CUR_MATCH_DICT;
-        uintptr_t entriesPtr = 0; int count = 0;
-        if (!SafeReadPtr(dictAddr + 0x18, (void **)&entriesPtr)) return;
-        if (!SafeReadInt(dictAddr + 0x20, &count) || count <= 0 || count > 200 || !entriesPtr) return;
+        uintptr_t entries = 0; int count = 0;
+        bool ok1 = SafeReadPtr(dictAddr + 0x18, (void **)&entries);
+        bool ok2 = SafeReadInt(dictAddr + 0x20, &count);
+        logLine(@"[4] dictAddr=%p ok1=%d entries=%p ok2=%d count=%d",
+                (void*)dictAddr, ok1, (void*)entries, ok2, count);
+        gProbeStep = 5;
+    }
 
-        ESPPlayer_t outPlayers[50];
-        memset(outPlayers, 0, sizeof(outPlayers));
-        ESPPlayer_t *outPtr = outPlayers;
-        __block NSInteger validCount = 0;
+    if (gProbeStep == 5) {
+        void *match = p_cur_match(NULL);
+        void *localP = p_local_player(NULL);
+        if (!match || !localP) { logLine(@"[5] skip"); gProbeStep = 99; return; }
+        uintptr_t dictAddr = (uintptr_t)match + OFF_CUR_MATCH_DICT;
+        uintptr_t entries = 0; int count = 0;
+        if (!SafeReadPtr(dictAddr + 0x18, (void **)&entries) || !entries) { gProbeStep = 99; return; }
+        if (!SafeReadInt(dictAddr + 0x20, &count) || count <= 0) { gProbeStep = 99; return; }
 
-        Vector3_t localHead = {0,0,0};
-        void *lHeadTf = p_get_head_tf(localP, NULL);
-        if (lHeadTf) localHead = p_get_pos(lHeadTf, NULL);
-        int localTeam = safeTeam(localP);
-
-        for (int i = 0; i < count && validCount < 50; i++) {
-            uintptr_t entryAddr = entriesPtr + i * 24;
+        void *firstPlayer = NULL; int foundAt = -1;
+        for (int i = 0; i < count; i++) {
+            uintptr_t entryAddr = entries + i * 24;
             int hash = 0;
             if (!SafeReadInt(entryAddr, &hash) || hash < 0) continue;
             void *p = NULL;
-            if (!SafeReadPtr(entryAddr + 16, &p) || !p || p == localP) continue;
-
-            if (p_is_dieing && p_is_dieing(p, NULL)) continue;
-            int team = safeTeam(p);
-            if (team == localTeam) continue;
-
-            void *hTf = p_get_head_tf(p, NULL);
-            if (!hTf) continue;
-            Vector3_t headPos = p_get_pos(hTf, NULL);
-            Vector3_t footPos = headPos; footPos.y -= 1.8f;
-
-            float dx = headPos.x - localHead.x, dy = headPos.y - localHead.y, dz = headPos.z - localHead.z;
-            float dist = sqrtf(dx*dx + dy*dy + dz*dz);
-            if (dist > 300.0f) continue;
-
-            // ── project 2 điểm → 3D corner box ────────────────────────────────
-            Vector3_t hsp = p_w2v(cam, headPos, NULL);
-            Vector3_t fsp = p_w2v(cam, footPos, NULL);
-            if (hsp.z < 0.1f || fsp.z < 0.1f) continue;
-
-            float hgt = fabsf(fsp.y - hsp.y);
-            float wid = hgt * 0.55f;
-            float cx  = hsp.x;
-            float cy  = hsp.y;
-
-            ESPPlayer_t ep;
-            memset(&ep, 0, sizeof(ep));
-            ep.valid  = YES;
-            ep.isBot  = safeBot(p);
-            ep.team   = team;
-            ep.hp     = p_get_hp ? (float)p_get_hp(p, NULL) : 0;
-            ep.maxHp  = p_get_maxhp ? (float)p_get_maxhp(p, NULL) : 100;
-            ep.isDead = p_is_dieing ? p_is_dieing(p, NULL) : false;
-            ep.visible = p_is_visible ? p_is_visible(p, NULL) : YES;
-            ep.dist   = dist;
-            ep.head   = (Vector2_t){ cx, cy };
-            ep.foot   = (Vector2_t){ fsp.x, fsp.y };
-            ep.tl = (Vector2_t){ cx - wid * 0.5f, cy };
-            ep.tr = (Vector2_t){ cx + wid * 0.5f, cy };
-            ep.bl = (Vector2_t){ fsp.x - wid * 0.5f, fsp.y };
-            ep.br = (Vector2_t){ fsp.x + wid * 0.5f, fsp.y };
-            getNick(p, ep.name, sizeof(ep.name));
-
-            // optional bones — tắt mặc định, chỉ bật nếu cần
-            if (p_get_hip_tf && p_get_lankle && p_get_rankle && p_get_lhand && p_get_rhand) {
-                void *bHip = p_get_hip_tf(p, NULL);
-                void *bLA  = p_get_lankle(p, NULL);
-                void *bRA  = p_get_rankle(p, NULL);
-                void *bLH  = p_get_lhand(p, NULL);
-                void *bRH  = p_get_rhand(p, NULL);
-                if (bHip && bLA && bRA && bLH && bRH) {
-                    Vector3_t ship = p_w2v(cam, p_get_pos(bHip, NULL), NULL);
-                    Vector3_t sla  = p_w2v(cam, p_get_pos(bLA, NULL), NULL);
-                    Vector3_t sra  = p_w2v(cam, p_get_pos(bRA, NULL), NULL);
-                    Vector3_t slh  = p_w2v(cam, p_get_pos(bLH, NULL), NULL);
-                    Vector3_t srh  = p_w2v(cam, p_get_pos(bRH, NULL), NULL);
-                    if (sla.z > 0.1f && sra.z > 0.1f && slh.z > 0.1f && srh.z > 0.1f && ship.z > 0.1f) {
-                        ep.hasBones = YES;
-                        ep.bHead = (Vector2_t){ cx, cy };
-                        ep.bHips = (Vector2_t){ ship.x, ship.y };
-                        ep.bArmL = (Vector2_t){ slh.x,  slh.y  };
-                        ep.bArmR = (Vector2_t){ srh.x,  srh.y  };
-                        ep.bLegL = (Vector2_t){ sla.x,  sla.y  };
-                        ep.bLegR = (Vector2_t){ sra.x,  sra.y  };
-                    }
-                }
-            }
-            outPtr[validCount++] = ep;
+            if (!SafeReadPtr(entryAddr + 16, &p) || !p) continue;
+            if (p == localP) continue;
+            firstPlayer = p; foundAt = i; break;
         }
-
-        [self.overlay updateWithPlayers:outPtr count:validCount];
-    } @catch (NSException *e) {
-        // silent
+        logLine(@"[5] firstPlayer=%p at index %d", firstPlayer, foundAt);
+        if (!firstPlayer) { gProbeStep = 99; return; }
+        gProbeStep = 6;
     }
-}
-@end
 
-// ═════════════════════════════════════════════════════════════════════════════
-// RESOLVE + BOOT — KHÔNG HOOK, KHÔNG GHI, KHÔNG MENU
-// ═════════════════════════════════════════════════════════════════════════════
-static void ffResolveBase(void) {
-    gUnityBase = 0;
-    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
-        const char *nm = _dyld_get_image_name(i);
-        if (!nm) continue;
-        if (strstr(nm, "UnityFramework")) {
-            gUnityBase = (uintptr_t)_dyld_get_image_header(i);
-            break;
+    if (gProbeStep == 6) {
+        void *match = p_cur_match(NULL);
+        void *localP = p_local_player(NULL);
+        uintptr_t entries = 0; int count = 0;
+        uintptr_t dictAddr = (uintptr_t)match + OFF_CUR_MATCH_DICT;
+        SafeReadPtr(dictAddr + 0x18, (void **)&entries);
+        SafeReadInt(dictAddr + 0x20, &count);
+        void *firstPlayer = NULL;
+        for (int i = 0; i < count; i++) {
+            uintptr_t e = entries + i * 24;
+            int hash = 0; if (!SafeReadInt(e, &hash) || hash < 0) continue;
+            void *p = NULL; if (!SafeReadPtr(e + 16, &p) || !p || p == localP) continue;
+            firstPlayer = p; break;
         }
+        if (!firstPlayer) { gProbeStep = 99; return; }
+        logLine(@"[6] calling p_get_head_tf(%p)...", firstPlayer);
+        void *hTf = p_get_head_tf(firstPlayer, NULL);
+        logLine(@"[6] hTf = %p", hTf);
+        gProbeStep = 7;
     }
-    if (!gUnityBase) return;
 
-    p_get_pos      = (fn_get_pos)      resolve_sym(RVA_TF_GET_POS);
-    p_w2v          = (fn_w2v)          resolve_sym(RVA_WORLD_TO_VIEWPORT);
-    p_cam_main     = (fn_cam_main)     resolve_sym(RVA_GET_MAIN_CAM);
-    p_local_player = (fn_local_player) resolve_sym(RVA_CURRENT_LOCAL);
-    p_cur_match    = (fn_cur_match)    resolve_sym(RVA_CURRENT_MATCH);
-    p_get_hp       = (fn_get_hp)       resolve_sym(RVA_GET_HP);
-    p_get_maxhp    = (fn_get_maxhp)    resolve_sym(RVA_GET_MAX_HP);
-    p_get_nick     = (fn_get_nick)     resolve_sym(RVA_GET_NICKNAME);
-    p_get_head_tf  = (fn_get_tf)       resolve_sym(RVA_GET_HEAD_TF);
-    p_get_hip_tf   = (fn_get_tf)       resolve_sym(RVA_GET_HIP_TF);
-    p_get_lankle   = (fn_get_tf)       resolve_sym(RVA_GET_L_ANKLE_TF);
-    p_get_rankle   = (fn_get_tf)       resolve_sym(RVA_GET_R_ANKLE_TF);
-    p_get_lhand    = (fn_get_tf)       resolve_sym(RVA_GET_L_HAND_TF);
-    p_get_rhand    = (fn_get_tf)       resolve_sym(RVA_GET_R_HAND_TF);
-    p_is_visible   = (fn_get_bool)     resolve_sym(RVA_GET_IS_VISIBLE);
-    p_is_dieing    = (fn_get_bool)     resolve_sym(RVA_GET_IS_DIEING);
+    if (gProbeStep == 7) {
+        void *match = p_cur_match(NULL);
+        void *localP = p_local_player(NULL);
+        uintptr_t entries = 0; int count = 0;
+        uintptr_t dictAddr = (uintptr_t)match + OFF_CUR_MATCH_DICT;
+        SafeReadPtr(dictAddr + 0x18, (void **)&entries);
+        SafeReadInt(dictAddr + 0x20, &count);
+        void *firstPlayer = NULL;
+        for (int i = 0; i < count; i++) {
+            uintptr_t e = entries + i * 24;
+            int hash = 0; if (!SafeReadInt(e, &hash) || hash < 0) continue;
+            void *p = NULL; if (!SafeReadPtr(e + 16, &p) || !p || p == localP) continue;
+            firstPlayer = p; break;
+        }
+        if (!firstPlayer) { gProbeStep = 99; return; }
+        void *hTf = p_get_head_tf(firstPlayer, NULL);
+        if (!hTf) { logLine(@"[7] hTf NULL, skip"); gProbeStep = 99; return; }
+        logLine(@"[7] calling p_get_pos(%p)...", hTf);
+        Vector3_t pos = p_get_pos(hTf, NULL);
+        logLine(@"[7] pos = %.2f, %.2f, %.2f", pos.x, pos.y, pos.z);
+        gProbeStep = 8;
+    }
+
+    if (gProbeStep == 8) {
+        void *cam = p_cam_main(NULL);
+        if (!cam) { logLine(@"[8] cam NULL, skip"); gProbeStep = 99; return; }
+        Vector3_t testPos = { 100.0f, 100.0f, 0.0f };
+        logLine(@"[8] calling p_w2v(%p, {100,100,0})...", cam);
+        Vector3_t sp = p_w2v(cam, testPos, NULL);
+        logLine(@"[8] sp = %.2f, %.2f, %.2f", sp.x, sp.y, sp.z);
+        gProbeStep = 9;
+    }
+
+    if (gProbeStep == 9) {
+        logLine(@"=== DONE — tất cả bước OK, không văng ===");
+        gProbeStep = 99;
+    }
+    if (gProbeStep == 99) {
+        logLine(@"=== DỪNG — xem log cuối để biết bước gây văng ===");
+    }
 }
 
 __attribute__((constructor))
 static void ffBoot(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        ffResolveBase();
-        [[SwiftESPController shared] start];
-    });
+    logInit();
+    logLine(@"ffBoot loaded. gLogPath = %@", gLogPath);
+
+    // chạy 9 bước, mỗi bước cách nhau 200ms sau 4s chờ Unity
+    for (int i = 0; i < 9; i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((4.0 + 0.2 * i) * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ probe(); });
+    }
 }
