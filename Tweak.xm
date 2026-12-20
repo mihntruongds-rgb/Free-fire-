@@ -7,12 +7,10 @@
 #import <mach/vm_map.h>
 #import <mach-o/dyld.h>
 #import <objc/runtime.h>
+#import <dlfcn.h>   // ← FIX: Dl_info + dladdr
 
 // ═══════════════════════════════════════════════════════════════════════════
 // FF iOS ESP — FAIL-SAFE
-// - Check RVA bằng ARM64 prologue trước khi gọi
-// - Sai RVA → tắt ESP, game chạy bình thường
-// - Không hook, không ghi code, không packet
 // ═══════════════════════════════════════════════════════════════════════════
 
 static bool SafeRead(uintptr_t addr, void *buf, size_t size) {
@@ -41,7 +39,7 @@ typedef struct { float x, y, z; } Vector3_t;
 typedef struct { float x, y; } Vector2_t;
 
 static uintptr_t gUnityBase = 0;
-static BOOL gEspAlive = NO;   // true = RVA hợp lệ, chạy ESP; false = tắt
+static BOOL gEspAlive = NO;
 
 typedef Vector3_t (*fn_get_pos)(void *tf, void *method);
 typedef Vector3_t (*fn_w2v)(void *cam, Vector3_t pos, void *method);
@@ -67,12 +65,6 @@ static void *resolve_sym(uintptr_t rva) {
 
 // ═══════════════════════════════════════════════════════════════════════════
 // CHECK FUNCTION PROLOGUE — ARM64
-// Hàm thật thường bắt đầu bằng:
-//   stp x29, x30, [sp, #-...]!  → 0xA9B... hoặc 0xD10...
-//   sub sp, sp, #...
-//   pacibsp
-// Nếu đọc thấy các opcode này → khả năng cao là hàm thật.
-// Nếu toàn 0x00 / 0xFFFF / rác → RVA chết.
 // ═══════════════════════════════════════════════════════════════════════════
 static bool looksLikeFunction(void *ptr) {
     if (!ptr) return false;
@@ -82,21 +74,14 @@ static bool looksLikeFunction(void *ptr) {
 
     uint32_t opcode = 0;
     if (!SafeRead((uintptr_t)ptr, &opcode, sizeof(opcode))) return false;
-
-    // Opcode rác → không phải hàm
     if (opcode == 0x00000000 || opcode == 0xFFFFFFFF) return false;
 
-    // ARM64 function prologue phổ biến:
-    // stp x29, x30, [sp, #-imm]!  → bits[31:22] = 0b1010100110 (0xA98...)
-    // sub sp, sp, #imm            → 0xD10...
-    // pacibsp                     → 0xD503237F
-    // bti c                       → 0xD503245F
     uint32_t top10 = opcode >> 22;
-    if (top10 == 0x2A6 || top10 == 0x2A7) return true; // stp
-    if ((opcode & 0xFFC00000) == 0xD1000000) return true; // sub sp
-    if (opcode == 0xD503237F) return true; // pacibsp
-    if (opcode == 0xD503245F) return true; // bti c
-    if (opcode == 0xD503233F) return true; // paciasp
+    if (top10 == 0x2A6 || top10 == 0x2A7) return true;       // stp
+    if ((opcode & 0xFFC00000) == 0xD1000000) return true;    // sub sp
+    if (opcode == 0xD503237F) return true;                   // pacibsp
+    if (opcode == 0xD503245F) return true;                   // bti c
+    if (opcode == 0xD503233F) return true;                   // paciasp
     return false;
 }
 
@@ -271,7 +256,7 @@ static int safeTeam(void *p) {
 @end
 
 // ═══════════════════════════════════════════════════════════════════════════
-// RESOLVE + CHECK — CHỈ CHẤP NHẬN RVA NÀO QUA ĐƯỢC PROLOGUE CHECK
+// RESOLVE + CHECK
 // ═══════════════════════════════════════════════════════════════════════════
 static void *resolve_safe(uintptr_t rva) {
     void *p = resolve_sym(rva);
@@ -302,11 +287,10 @@ static void ffResolveBase(void) {
     p_is_dieing    = (fn_get_bool)     resolve_safe(RVA_GET_IS_DIEING);
     p_is_visible   = (fn_get_bool)     resolve_safe(RVA_GET_IS_VISIBLE);
 
-    // Bắt buộc 6 hàm chính phải hợp lệ → mới bật ESP
     if (p_get_pos && p_w2v && p_cam_main && p_local_player && p_cur_match && p_get_head_tf) {
         gEspAlive = YES;
     } else {
-        gEspAlive = NO;   // thiếu RVA → tắt ESP, game chạy bình thường
+        gEspAlive = NO;
     }
 }
 
@@ -318,6 +302,5 @@ static void ffBoot(void) {
         if (gEspAlive) {
             [[SwiftESPController shared] start];
         }
-        // Nếu !gEspAlive → không làm gì cả, game chạy bình thường
     });
 }
